@@ -39,17 +39,17 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final int BLACK = Color.BLACK;
     private static final int WHITE = Color.WHITE;
-    private static final int PHOTO = 1;
-    private static final int SCREENSHOT = 1 << 1;
-    private static final int VIDEO = 1 << 2;
-    private static final int RECORDING = 1 << 3;
+    private static final int FLAG_PHOTO = 1;
+    private static final int FLAG_SCREENSHOT = 1 << 1;
+    private static final int FLAG_VIDEO = 1 << 2;
+    private static final int FLAG_RECORDING = 1 << 3;
     private static final int REQUEST_MEDIA = 61207;
 
     private enum Filter {
-        PHOTO("照片", PHOTO),
-        SCREENSHOT("截屏", SCREENSHOT),
-        VIDEO("视频", VIDEO),
-        RECORDING("录屏", RECORDING);
+        PHOTO("照片", FLAG_PHOTO),
+        SCREENSHOT("截屏", FLAG_SCREENSHOT),
+        VIDEO("视频", FLAG_VIDEO),
+        RECORDING("录屏", FLAG_RECORDING);
 
         final String label;
         final int flag;
@@ -356,11 +356,11 @@ public final class MainActivity extends Activity {
                 String combined = (name + " " + path).toLowerCase(Locale.ROOT);
                 int flags;
                 if (isVideo) {
-                    flags = VIDEO;
-                    if (isScreenRecording(combined)) flags |= RECORDING;
+                    flags = FLAG_VIDEO;
+                    if (isScreenRecording(combined)) flags |= FLAG_RECORDING;
                 } else {
-                    flags = PHOTO;
-                    if (isScreenshot(combined)) flags |= SCREENSHOT;
+                    flags = FLAG_PHOTO;
+                    if (isScreenshot(combined)) flags |= FLAG_SCREENSHOT;
                 }
 
                 Uri itemUri = ContentUris.withAppendedId(collection, id);
