@@ -37,6 +37,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
+    static {
+        System.loadLibrary("m61207abi");
+    }
+
     private static final int BLACK = Color.BLACK;
     private static final int WHITE = Color.WHITE;
     private static final int FLAG_PHOTO = 1;
