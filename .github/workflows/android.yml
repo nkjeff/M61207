@@ -25,7 +25,20 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools platforms;android-35 build-tools;35.0.0
+          packages: platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018
+
+      - name: Compile the ARM64-only ABI guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK="$ANDROID_HOME/ndk/27.2.12479018"
+          CLANG="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          "$CLANG" -shared -fPIC -Oz -nostdlib \
+            -Wl,-soname,libm61207abi.so \
+            -o app/src/main/jniLibs/arm64-v8a/libm61207abi.so \
+            app/src/main/cpp/abi_guard.c
+          file app/src/main/jniLibs/arm64-v8a/libm61207abi.so
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
