@@ -26,6 +26,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -34,6 +35,8 @@ import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -49,6 +52,7 @@ public final class MainActivity extends Activity {
     private static final int FLAG_VIDEO = 1 << 2;
     private static final int FLAG_RECORDING = 1 << 3;
     private static final int REQUEST_MEDIA = 61207;
+    private static final int REQUEST_DELETE = 61208;
 
     private enum Filter {
         PHOTO("照片", FLAG_PHOTO),
@@ -90,6 +94,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService mediaExecutor = Executors.newFixedThreadPool(2);
     private final List<MediaItem> allMedia = new ArrayList<>();
     private final List<MediaItem> visibleMedia = new ArrayList<>();
+    private final Set<Uri> selectedUris = new HashSet<>();
 
     private FrameLayout root;
     private LinearLayout topRow;
@@ -102,6 +107,7 @@ public final class MainActivity extends Activity {
     private int columnCount = 5;
     private boolean useOr = true;
     private boolean sortBySize = false;
+    private boolean selectionMode = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -145,8 +151,19 @@ public final class MainActivity extends Activity {
         mediaGrid.setAdapter(mediaAdapter);
         mediaGrid.setOnItemClickListener((parent, view, position, id) -> {
             if (position >= 0 && position < visibleMedia.size()) {
-                openMedia(visibleMedia.get(position));
+                MediaItem item = visibleMedia.get(position);
+                if (selectionMode) toggleSelection(item);
+                else openMedia(item);
             }
+        });
+        mediaGrid.setOnItemLongClickListener((parent, view, position, id) -> {
+            if (position >= 0 && position < visibleMedia.size()) {
+                if (!selectionMode) { selectionMode = true; selectedUris.clear(); }
+                selectedUris.add(visibleMedia.get(position).uri);
+                updateSelectionUi();
+                return true;
+            }
+            return false;
         });
         root.addView(mediaGrid, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -180,25 +197,31 @@ public final class MainActivity extends Activity {
         bottomRow.setOrientation(LinearLayout.HORIZONTAL);
 
         bottomCells[0] = createCell("刷新");
-        bottomCells[0].setOnClickListener(v -> requestMissingPermissionsOrLoad());
-
+        bottomCells[0].setOnClickListener(v -> {
+            if (selectionMode) exitSelectionMode(); else requestMissingPermissionsOrLoad();
+        });
         bottomCells[1] = createCell("5列");
         bottomCells[1].setOnClickListener(v -> {
+            if (selectionMode) {
+                if (selectedUris.size() == visibleMedia.size()) selectedUris.clear();
+                else for (MediaItem item : visibleMedia) selectedUris.add(item.uri);
+                updateSelectionUi(); return;
+            }
             columnCount = columnCount == 5 ? 10 : 5;
             mediaGrid.setNumColumns(columnCount);
             bottomCells[1].setText(columnCount + "列");
             mediaAdapter.notifyDataSetChanged();
         });
-
         bottomCells[2] = createCell("或");
         bottomCells[2].setOnClickListener(v -> {
+            if (selectionMode) return;
             useOr = !useOr;
             bottomCells[2].setText(useOr ? "或" : "和");
             applyFiltersAndSort();
         });
-
         bottomCells[3] = createCell("新到旧");
         bottomCells[3].setOnClickListener(v -> {
+            if (selectionMode) { deleteSelectedMedia(); return; }
             sortBySize = !sortBySize;
             bottomCells[3].setText(sortBySize ? "大到小" : "新到旧");
             applyFiltersAndSort();
@@ -239,6 +262,68 @@ public final class MainActivity extends Activity {
             boolean selected = activeFilters.contains(filters[i]);
             filterCells[i].setBackgroundColor(selected ? 0xCCFFFFFF : 0x99000000);
             filterCells[i].setTextColor(selected ? BLACK : WHITE);
+        }
+    }
+
+    private void toggleSelection(MediaItem item) {
+        if (selectedUris.contains(item.uri)) selectedUris.remove(item.uri);
+        else selectedUris.add(item.uri);
+        if (selectedUris.isEmpty()) selectionMode = false;
+        updateSelectionUi();
+    }
+
+    private void exitSelectionMode() {
+        selectionMode = false;
+        selectedUris.clear();
+        updateSelectionUi();
+    }
+
+    private void updateSelectionUi() {
+        if (selectionMode) {
+            bottomCells[0].setText("退出");
+            bottomCells[1].setText("全选");
+            bottomCells[2].setText("已选" + selectedUris.size());
+            bottomCells[3].setText("删除");
+        } else {
+            bottomCells[0].setText("刷新");
+            bottomCells[1].setText(columnCount + "列");
+            bottomCells[2].setText(useOr ? "或" : "和");
+            bottomCells[3].setText(sortBySize ? "大到小" : "新到旧");
+        }
+        if (mediaAdapter != null) mediaAdapter.notifyDataSetChanged();
+    }
+
+    private void deleteSelectedMedia() {
+        if (selectedUris.isEmpty()) {
+            Toast.makeText(this, "请先选择媒体", Toast.LENGTH_SHORT).show(); return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                android.app.PendingIntent request = MediaStore.createDeleteRequest(
+                        getContentResolver(), new ArrayList<>(selectedUris));
+                startIntentSenderForResult(request.getIntentSender(), REQUEST_DELETE, null, 0, 0, 0);
+            } catch (Exception e) {
+                Toast.makeText(this, "无法发起删除授权", Toast.LENGTH_SHORT).show();
+            }
+        } else {
+            int deleted = 0;
+            for (Uri uri : new ArrayList<>(selectedUris)) {
+                try { if (getContentResolver().delete(uri, null, null) > 0) deleted++; }
+                catch (SecurityException ignored) { }
+            }
+            Toast.makeText(this, "已删除 " + deleted + " 项", Toast.LENGTH_SHORT).show();
+            exitSelectionMode(); loadMedia();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_DELETE) {
+            if (resultCode == RESULT_OK) {
+                Toast.makeText(this, "删除完成", Toast.LENGTH_SHORT).show();
+                exitSelectionMode(); loadMedia();
+            } else Toast.makeText(this, "已取消删除", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -499,6 +584,9 @@ public final class MainActivity extends Activity {
             MediaItem item = getItem(position);
             String key = item.uri.toString();
             tile.setTag(key);
+            boolean selected = selectionMode && selectedUris.contains(item.uri);
+            tile.setImageAlpha(selected ? 105 : 255);
+            tile.setBackgroundColor(selected ? 0x66FFFFFF : BLACK);
             tile.setImageDrawable(null);
 
             int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / columnCount);
