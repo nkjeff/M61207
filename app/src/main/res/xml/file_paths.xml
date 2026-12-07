@@ -2,5 +2,4 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="private_media" path="private_media/" />
     <files-path name="internal_archive" path="internal_archive/" />
-    <files-path name="external_archive" path="external_archive/" />
 </paths>
