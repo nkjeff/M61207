@@ -2,6 +2,7 @@ package com.nkjeff.m61207;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ContentUris;
 import android.content.ContentResolver;
 import android.content.Intent;
@@ -10,12 +11,14 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.util.Size;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -28,6 +31,11 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.core.content.FileProvider;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -37,6 +45,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -53,6 +62,7 @@ public final class MainActivity extends Activity {
     private static final int FLAG_RECORDING = 1 << 3;
     private static final int REQUEST_MEDIA = 61207;
     private static final int REQUEST_DELETE = 61208;
+    private static final int REQUEST_TRANSFER_DELETE = 61209;
 
     private enum Filter {
         PHOTO("照片", FLAG_PHOTO),
@@ -77,9 +87,15 @@ public final class MainActivity extends Activity {
         final long dateAdded;
         final long size;
         final int flags;
+        final File internalFile;
 
         MediaItem(Uri uri, String mimeType, String displayName, long id,
                   long dateAdded, long size, int flags) {
+            this(uri, mimeType, displayName, id, dateAdded, size, flags, null);
+        }
+
+        MediaItem(Uri uri, String mimeType, String displayName, long id,
+                  long dateAdded, long size, int flags, File internalFile) {
             this.uri = uri;
             this.mimeType = mimeType;
             this.displayName = displayName;
@@ -87,6 +103,7 @@ public final class MainActivity extends Activity {
             this.dateAdded = dateAdded;
             this.size = size;
             this.flags = flags;
+            this.internalFile = internalFile;
         }
     }
 
@@ -108,6 +125,11 @@ public final class MainActivity extends Activity {
     private boolean useOr = true;
     private boolean sortBySize = false;
     private boolean selectionMode = false;
+    private boolean internalMode = false;
+    private boolean transferInProgress = false;
+    private boolean trackingFourFingerGesture = false;
+    private boolean consumedFourFingerGesture = false;
+    private float fourFingerStartRadius;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -165,6 +187,7 @@ public final class MainActivity extends Activity {
             }
             return false;
         });
+        mediaGrid.setOnTouchListener((view, event) -> handleFourFingerGesture(event));
         root.addView(mediaGrid, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -198,7 +221,9 @@ public final class MainActivity extends Activity {
 
         bottomCells[0] = createCell("刷新");
         bottomCells[0].setOnClickListener(v -> {
-            if (selectionMode) exitSelectionMode(); else requestMissingPermissionsOrLoad();
+            if (selectionMode) exitSelectionMode();
+            else if (internalMode) leaveInternalMedia();
+            else requestMissingPermissionsOrLoad();
         });
         bottomCells[1] = createCell("5列");
         bottomCells[1].setOnClickListener(v -> {
@@ -240,6 +265,126 @@ public final class MainActivity extends Activity {
 
         setContentView(root);
         updateFilterCells();
+    }
+
+    private boolean handleFourFingerGesture(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            trackingFourFingerGesture = false;
+            consumedFourFingerGesture = false;
+            return false;
+        }
+        if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            if (event.getPointerCount() == 4 && !consumedFourFingerGesture) {
+                trackingFourFingerGesture = true;
+                fourFingerStartRadius = averageFourFingerRadius(event);
+                return true;
+            }
+            return trackingFourFingerGesture || consumedFourFingerGesture;
+        }
+        if (action == MotionEvent.ACTION_MOVE && trackingFourFingerGesture) {
+            if (event.getPointerCount() >= 4) {
+                float movement = averageFourFingerRadius(event) - fourFingerStartRadius;
+                if (Math.abs(movement) >= dp(38)) {
+                    trackingFourFingerGesture = false;
+                    consumedFourFingerGesture = true;
+                    if (movement < 0 && selectionMode) transferSelectedMediaToInternal();
+                    else if (movement > 0 && !selectionMode) enterInternalMedia();
+                }
+            }
+            return true;
+        }
+        if (action == MotionEvent.ACTION_POINTER_UP
+                && (trackingFourFingerGesture || consumedFourFingerGesture)) {
+            trackingFourFingerGesture = false;
+            return true;
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            boolean consume = trackingFourFingerGesture || consumedFourFingerGesture;
+            trackingFourFingerGesture = false;
+            consumedFourFingerGesture = false;
+            return consume;
+        }
+        return trackingFourFingerGesture || consumedFourFingerGesture;
+    }
+
+    private float averageFourFingerRadius(MotionEvent event) {
+        float centerX = 0f, centerY = 0f;
+        for (int i = 0; i < 4; i++) {
+            centerX += event.getX(i);
+            centerY += event.getY(i);
+        }
+        centerX /= 4f;
+        centerY /= 4f;
+        float total = 0f;
+        for (int i = 0; i < 4; i++) {
+            float dx = event.getX(i) - centerX;
+            float dy = event.getY(i) - centerY;
+            total += (float) Math.sqrt(dx * dx + dy * dy);
+        }
+        return total / 4f;
+    }
+
+    private void enterInternalMedia() {
+        if (internalMode) return;
+        internalMode = true;
+        selectionMode = false;
+        selectedUris.clear();
+        activeFilters.clear();
+        updateFilterCells();
+        updateSelectionUi();
+        loadInternalMedia();
+    }
+
+    private void leaveInternalMedia() {
+        if (!internalMode) return;
+        internalMode = false;
+        selectionMode = false;
+        selectedUris.clear();
+        activeFilters.clear();
+        updateFilterCells();
+        updateSelectionUi();
+        loadMedia();
+    }
+
+    private void loadInternalMedia() {
+        mediaExecutor.execute(() -> {
+            ArrayList<MediaItem> loaded = new ArrayList<>();
+            File directory = new File(getFilesDir(), "private_media");
+            File[] files = directory.listFiles();
+            if (files != null) {
+                for (File file : files) {
+                    if (!file.isFile() || file.length() <= 0) continue;
+                    String name = file.getName();
+                    int dot = name.lastIndexOf('.');
+                    String extension = dot >= 0 && dot < name.length() - 1
+                            ? name.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
+                    String mime = android.webkit.MimeTypeMap.getSingleton()
+                            .getMimeTypeFromExtension(extension);
+                    if (mime == null || (!mime.startsWith("image/") && !mime.startsWith("video/"))) continue;
+                    boolean video = mime.startsWith("video/");
+                    String loweredName = name.toLowerCase(Locale.ROOT);
+                    int flags = video
+                            ? (isScreenRecording(loweredName) ? FLAG_RECORDING : FLAG_VIDEO)
+                            : (isScreenshot(loweredName) ? FLAG_SCREENSHOT : FLAG_PHOTO);
+                    try {
+                        Uri uri = FileProvider.getUriForFile(
+                                MainActivity.this, getPackageName() + ".provider", file);
+                        long id = ((long) name.hashCode()) & 0xffffffffL;
+                        loaded.add(new MediaItem(uri, mime, name, id,
+                                file.lastModified() / 1000L, file.length(), flags, file));
+                    } catch (IllegalArgumentException ignored) {
+                        // Skip files outside the configured private folder.
+                    }
+                }
+            }
+            runOnUiThread(() -> {
+                if (!internalMode) return;
+                allMedia.clear();
+                allMedia.addAll(loaded);
+                applyFiltersAndSort();
+            });
+        });
     }
 
     private TextView createCell(String text) {
@@ -285,7 +430,7 @@ public final class MainActivity extends Activity {
             bottomCells[2].setText("已选" + selectedUris.size());
             bottomCells[3].setText("删除");
         } else {
-            bottomCells[0].setText("刷新");
+            bottomCells[0].setText(internalMode ? "返回" : "刷新");
             bottomCells[1].setText(columnCount + "列");
             bottomCells[2].setText(useOr ? "或" : "和");
             bottomCells[3].setText(sortBySize ? "大到小" : "新到旧");
@@ -294,6 +439,10 @@ public final class MainActivity extends Activity {
     }
 
     private void deleteSelectedMedia() {
+        if (internalMode) {
+            deleteSelectedInternalMedia();
+            return;
+        }
         if (selectedUris.isEmpty()) {
             Toast.makeText(this, "请先选择媒体", Toast.LENGTH_SHORT).show(); return;
         }
@@ -316,6 +465,130 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void deleteSelectedInternalMedia() {
+        ArrayList<File> files = new ArrayList<>();
+        for (MediaItem item : allMedia) {
+            if (selectedUris.contains(item.uri) && item.internalFile != null) files.add(item.internalFile);
+        }
+        if (files.isEmpty()) {
+            Toast.makeText(this, "请先选择内部媒体", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setMessage("从 APP 内部空间删除所选媒体？此操作无法撤销。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除", (dialog, which) -> mediaExecutor.execute(() -> {
+                    int deleted = 0;
+                    for (File file : files) if (file.delete()) deleted++;
+                    final int count = deleted;
+                    runOnUiThread(() -> {
+                        Toast.makeText(this, "已删除 " + count + " 项", Toast.LENGTH_SHORT).show();
+                        exitSelectionMode();
+                        loadInternalMedia();
+                    });
+                }))
+                .show();
+    }
+
+    private void transferSelectedMediaToInternal() {
+        if (internalMode || transferInProgress) return;
+        if (selectedUris.isEmpty()) {
+            Toast.makeText(this, "请先选择媒体", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ArrayList<MediaItem> chosen = new ArrayList<>();
+        for (MediaItem item : allMedia) if (selectedUris.contains(item.uri)) chosen.add(item);
+        if (chosen.isEmpty()) {
+            Toast.makeText(this, "没有可转移的媒体", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        transferInProgress = true;
+        Toast.makeText(this, "正在转移到 APP 内部空间…", Toast.LENGTH_SHORT).show();
+        mediaExecutor.execute(() -> {
+            ArrayList<Uri> copiedSources = new ArrayList<>();
+            int failed = 0;
+            File directory = new File(getFilesDir(), "private_media");
+            if (!directory.exists() && !directory.mkdirs()) {
+                failed = chosen.size();
+            } else {
+                for (MediaItem item : chosen) {
+                    String safeName = item.displayName == null ? "media" : item.displayName;
+                    safeName = safeName.replace('/', '_').replace('\\', '_').trim();
+                    if (safeName.isEmpty()) safeName = "media";
+                    File destination = new File(directory, System.currentTimeMillis() + "_"
+                            + UUID.randomUUID().toString().substring(0, 8) + "_" + safeName);
+                    boolean complete = false;
+                    try (InputStream input = getContentResolver().openInputStream(item.uri);
+                         FileOutputStream output = new FileOutputStream(destination)) {
+                        if (input == null) throw new IOException("Media input unavailable");
+                        byte[] buffer = new byte[64 * 1024];
+                        int read;
+                        long copied = 0L;
+                        while ((read = input.read(buffer)) != -1) {
+                            output.write(buffer, 0, read);
+                            copied += read;
+                        }
+                        output.flush();
+                        output.getFD().sync();
+                        if (copied <= 0 || (item.size > 0 && copied != item.size)) {
+                            throw new IOException("Incomplete media copy");
+                        }
+                        complete = true;
+                    } catch (Exception ignored) {
+                        // Never remove a source unless its private copy was verified.
+                    }
+                    if (complete) copiedSources.add(item.uri);
+                    else {
+                        if (destination.exists()) destination.delete();
+                        failed++;
+                    }
+                }
+            }
+            final int failureCount = failed;
+            runOnUiThread(() -> finishTransferToInternal(copiedSources, failureCount));
+        });
+    }
+
+    private void finishTransferToInternal(ArrayList<Uri> copiedSources, int failedCount) {
+        transferInProgress = false;
+        internalMode = true;
+        selectionMode = false;
+        selectedUris.clear();
+        activeFilters.clear();
+        updateFilterCells();
+        updateSelectionUi();
+        loadInternalMedia();
+        if (copiedSources.isEmpty()) {
+            Toast.makeText(this, "转移失败，原媒体未删除", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                android.app.PendingIntent request = MediaStore.createDeleteRequest(
+                        getContentResolver(), copiedSources);
+                startIntentSenderForResult(request.getIntentSender(), REQUEST_TRANSFER_DELETE,
+                        null, 0, 0, 0);
+                String message = failedCount == 0
+                        ? "已复制到内部空间，请确认移除原件"
+                        : "部分媒体已导入，请确认移除原件；失败 " + failedCount + " 项";
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+            } catch (Exception ignored) {
+                Toast.makeText(this, "已导入内部空间，原件保留", Toast.LENGTH_LONG).show();
+            }
+        } else {
+            int deleted = 0;
+            for (Uri uri : copiedSources) {
+                try {
+                    if (getContentResolver().delete(uri, null, null) > 0) deleted++;
+                } catch (SecurityException ignored) { }
+            }
+            String message = "已导入内部空间，成功移除原件 " + deleted + " 项";
+            if (failedCount > 0) message += "，导入失败 " + failedCount + " 项";
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+        }
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
@@ -324,6 +597,13 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, "删除完成", Toast.LENGTH_SHORT).show();
                 exitSelectionMode(); loadMedia();
             } else Toast.makeText(this, "已取消删除", Toast.LENGTH_SHORT).show();
+        } else if (requestCode == REQUEST_TRANSFER_DELETE) {
+            if (resultCode == RESULT_OK) {
+                Toast.makeText(this, "媒体已转移到 APP 内部空间", Toast.LENGTH_LONG).show();
+            } else {
+                Toast.makeText(this, "内部副本已保存，原媒体保留", Toast.LENGTH_LONG).show();
+            }
+            if (internalMode) loadInternalMedia();
         }
     }
 
@@ -606,6 +886,25 @@ public final class MainActivity extends Activity {
     }
 
     private Bitmap loadThumbnail(MediaItem item, int width, int height) {
+        if (item.internalFile != null) {
+            if (item.mimeType.startsWith("video/")) {
+                MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+                try {
+                    retriever.setDataSource(item.internalFile.getAbsolutePath());
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        return retriever.getScaledFrameAtTime(1_000_000L,
+                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC, width, height);
+                    }
+                    return retriever.getFrameAtTime(1_000_000L,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                } catch (Exception ignored) {
+                    return null;
+                } finally {
+                    try { retriever.release(); } catch (Exception ignored) { }
+                }
+            }
+            return decodeFallback(item, width, height);
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 return getContentResolver().loadThumbnail(item.uri,
@@ -652,6 +951,19 @@ public final class MainActivity extends Activity {
         } catch (Exception ignored) {
             return null;
         }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (selectionMode) {
+            exitSelectionMode();
+            return;
+        }
+        if (internalMode) {
+            leaveInternalMedia();
+            return;
+        }
+        super.onBackPressed();
     }
 
     @Override
