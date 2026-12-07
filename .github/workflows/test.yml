@@ -1,0 +1,8 @@
+name: Minimal CI Test
+'on': [push]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm workflow parsing
+        run: echo "workflow parsed"
