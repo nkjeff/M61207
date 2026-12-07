@@ -360,11 +360,9 @@ public final class MainActivity extends Activity {
                 String combined = (name + " " + path).toLowerCase(Locale.ROOT);
                 int flags;
                 if (isVideo) {
-                    flags = FLAG_VIDEO;
-                    if (isScreenRecording(combined)) flags |= FLAG_RECORDING;
+                    flags = isScreenRecording(combined) ? FLAG_RECORDING : FLAG_VIDEO;
                 } else {
-                    flags = FLAG_PHOTO;
-                    if (isScreenshot(combined)) flags |= FLAG_SCREENSHOT;
+                    flags = isScreenshot(combined) ? FLAG_SCREENSHOT : FLAG_PHOTO;
                 }
 
                 Uri itemUri = ContentUris.withAppendedId(collection, id);
