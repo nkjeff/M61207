@@ -22,6 +22,7 @@ import android.view.Window;
 import android.widget.AbsListView;
 import android.widget.BaseAdapter;
 import android.widget.GridView;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -90,7 +91,7 @@ public final class MainActivity extends Activity {
     private final List<MediaItem> allMedia = new ArrayList<>();
     private final List<MediaItem> visibleMedia = new ArrayList<>();
 
-    private LinearLayout root;
+    private FrameLayout root;
     private LinearLayout topRow;
     private LinearLayout bottomRow;
     private GridView mediaGrid;
@@ -121,30 +122,8 @@ public final class MainActivity extends Activity {
     }
 
     private void buildInterface() {
-        root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
+        root = new FrameLayout(this);
         root.setBackgroundColor(BLACK);
-        root.setPadding(0, 0, 0, 0);
-
-        topRow = new LinearLayout(this);
-        topRow.setOrientation(LinearLayout.HORIZONTAL);
-        for (int i = 0; i < Filter.values().length; i++) {
-            final Filter filter = Filter.values()[i];
-            TextView cell = createCell(filter.label);
-            filterCells[i] = cell;
-            cell.setOnClickListener(v -> {
-                if (activeFilters.contains(filter)) {
-                    activeFilters.remove(filter);
-                } else {
-                    activeFilters.add(filter);
-                }
-                updateFilterCells();
-                applyFiltersAndSort();
-            });
-            topRow.addView(cell, new LinearLayout.LayoutParams(0, dp(48), 1f));
-        }
-        root.addView(topRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
 
         mediaGrid = new GridView(this);
         mediaGrid.setNumColumns(columnCount);
@@ -165,8 +144,33 @@ public final class MainActivity extends Activity {
                 openMedia(visibleMedia.get(position));
             }
         });
-        root.addView(mediaGrid, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(mediaGrid, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.VERTICAL);
+        controls.setGravity(Gravity.CENTER);
+        controls.setBackgroundColor(Color.TRANSPARENT);
+
+        topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < Filter.values().length; i++) {
+            final Filter filter = Filter.values()[i];
+            TextView cell = createCell(filter.label);
+            filterCells[i] = cell;
+            cell.setOnClickListener(v -> {
+                if (activeFilters.contains(filter)) {
+                    activeFilters.remove(filter);
+                } else {
+                    activeFilters.add(filter);
+                }
+                updateFilterCells();
+                applyFiltersAndSort();
+            });
+            topRow.addView(cell, new LinearLayout.LayoutParams(0, dp(60), 1f));
+        }
+        controls.addView(topRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(60)));
 
         bottomRow = new LinearLayout(this);
         bottomRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -197,10 +201,15 @@ public final class MainActivity extends Activity {
         });
 
         for (TextView cell : bottomCells) {
-            bottomRow.addView(cell, new LinearLayout.LayoutParams(0, dp(48), 1f));
+            bottomRow.addView(cell, new LinearLayout.LayoutParams(0, dp(60), 1f));
         }
-        root.addView(bottomRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+        controls.addView(bottomRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(60)));
+
+        FrameLayout.LayoutParams controlsParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER);
+        root.addView(controls, controlsParams);
 
         setContentView(root);
         updateFilterCells();
@@ -213,7 +222,7 @@ public final class MainActivity extends Activity {
         cell.setGravity(Gravity.CENTER);
         cell.setIncludeFontPadding(false);
         cell.setSingleLine(true);
-        cell.setBackgroundColor(BLACK);
+        cell.setBackgroundColor(0x99000000);
         cell.setTextColor(WHITE);
         cell.setClickable(true);
         cell.setFocusable(true);
@@ -224,7 +233,7 @@ public final class MainActivity extends Activity {
         Filter[] filters = Filter.values();
         for (int i = 0; i < filters.length; i++) {
             boolean selected = activeFilters.contains(filters[i]);
-            filterCells[i].setBackgroundColor(selected ? WHITE : BLACK);
+            filterCells[i].setBackgroundColor(selected ? 0xCCFFFFFF : 0x99000000);
             filterCells[i].setTextColor(selected ? BLACK : WHITE);
         }
     }
