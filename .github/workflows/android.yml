@@ -12,27 +12,11 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      HAS_FIXED_KEY: ${{ secrets.M61207_KEYSTORE_BASE64 != '' }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
-
-      - name: Verify fixed release signing secrets
-        shell: bash
-        env:
-          M61207_KEYSTORE_BASE64: ${{ secrets.M61207_KEYSTORE_BASE64 }}
-          M61207_STORE_PASSWORD: ${{ secrets.M61207_STORE_PASSWORD }}
-          M61207_KEY_ALIAS: ${{ secrets.M61207_KEY_ALIAS }}
-          M61207_KEY_PASSWORD: ${{ secrets.M61207_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          for name in M61207_KEYSTORE_BASE64 M61207_STORE_PASSWORD M61207_KEY_ALIAS M61207_KEY_PASSWORD; do
-            if [ -z "${!name}" ]; then
-              echo "Missing required GitHub Actions secret: $name"
-              exit 1
-            fi
-          done
-          printf '%s' "$M61207_KEYSTORE_BASE64" | base64 --decode > app/m61207-release.jks
-          test -s app/m61207-release.jks
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -63,10 +47,20 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Prepare fixed release signing key
+        if: ${{ env.HAS_FIXED_KEY == 'true' }}
+        shell: bash
+        env:
+          M61207_KEYSTORE_BASE64: ${{ secrets.M61207_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$M61207_KEYSTORE_BASE64" | base64 --decode > app/m61207-release.jks
+          test -s app/m61207-release.jks
+
       - name: Build minified ARM64 release APK
         run: gradle --no-daemon assembleRelease
         env:
-          M61207_KEYSTORE_PATH: app/m61207-release.jks
+          M61207_KEYSTORE_PATH: ${{ secrets.M61207_KEYSTORE_BASE64 != '' && 'app/m61207-release.jks' || '' }}
           M61207_STORE_PASSWORD: ${{ secrets.M61207_STORE_PASSWORD }}
           M61207_KEY_ALIAS: ${{ secrets.M61207_KEY_ALIAS }}
           M61207_KEY_PASSWORD: ${{ secrets.M61207_KEY_PASSWORD }}

@@ -29,10 +29,10 @@ android {
     }
 
     signingConfigs {
-        release {
+        fixedRelease {
             storeFile file(System.getenv('M61207_KEYSTORE_PATH') ?: 'm61207-release.jks')
             storePassword System.getenv('M61207_STORE_PASSWORD') ?: ''
-            keyAlias System.getenv('M61207_KEY_ALIAS') ?: ''
+            keyAlias System.getenv('M61207_KEY_ALIAS') ?: 'm61207-release'
             keyPassword System.getenv('M61207_KEY_PASSWORD') ?: ''
         }
     }
@@ -41,7 +41,11 @@ android {
         release {
             minifyEnabled true
             shrinkResources true
-            signingConfig signingConfigs.release
+            if (System.getenv('M61207_KEYSTORE_PATH')) {
+                signingConfig signingConfigs.fixedRelease
+            } else {
+                signingConfig signingConfigs.debug
+            }
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }

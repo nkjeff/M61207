@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ContentUris;
+import android.content.ContentValues;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -12,8 +13,10 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.media.MediaMetadataRetriever;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.util.Size;
@@ -34,8 +37,10 @@ import androidx.core.content.FileProvider;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -44,6 +49,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -87,22 +93,32 @@ public final class MainActivity extends Activity {
         final long size;
         final int flags;
         final File internalFile;
+        final String originalRelativePath;
 
         MediaItem(Uri uri, String mimeType, String displayName, long id,
                   long dateAdded, long size, int flags) {
-            this(uri, mimeType, displayName, id, dateAdded, size, flags, null);
+            this(uri, mimeType, displayName, id, dateAdded, size, flags, null,
+                    displayName, null);
         }
 
         MediaItem(Uri uri, String mimeType, String displayName, long id,
                   long dateAdded, long size, int flags, File internalFile) {
+            this(uri, mimeType, displayName, id, dateAdded, size, flags, internalFile,
+                    displayName, null);
+        }
+
+        MediaItem(Uri uri, String mimeType, String displayName, long id,
+                  long dateAdded, long size, int flags, File internalFile,
+                  String originalDisplayName, String originalRelativePath) {
             this.uri = uri;
             this.mimeType = mimeType;
-            this.displayName = displayName;
+            this.displayName = originalDisplayName;
             this.id = id;
             this.dateAdded = dateAdded;
             this.size = size;
             this.flags = flags;
             this.internalFile = internalFile;
+            this.originalRelativePath = originalRelativePath;
         }
     }
 
@@ -211,7 +227,7 @@ public final class MainActivity extends Activity {
                     if (!selectionMode || selectedUris.isEmpty()) {
                         Toast.makeText(this, "请先长按媒体进入多选", Toast.LENGTH_SHORT).show();
                     } else if (internalMode) {
-                        deleteSelectedInternalMedia();
+                        restoreSelectedInternalMedia();
                     } else {
                         transferSelectedMediaToInternal();
                     }
@@ -310,24 +326,30 @@ public final class MainActivity extends Activity {
             if (files != null) {
                 for (File file : files) {
                     if (!file.isFile() || file.length() <= 0) continue;
-                    String name = file.getName();
-                    int dot = name.lastIndexOf('.');
-                    String extension = dot >= 0 && dot < name.length() - 1
-                            ? name.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
+                    String storedName = file.getName();
+                    int dot = storedName.lastIndexOf('.');
+                    String extension = dot >= 0 && dot < storedName.length() - 1
+                            ? storedName.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
                     String mime = android.webkit.MimeTypeMap.getSingleton()
                             .getMimeTypeFromExtension(extension);
                     if (mime == null || (!mime.startsWith("image/") && !mime.startsWith("video/"))) continue;
+                    Properties metadata = readInternalMetadata(file);
+                    String name = metadata.getProperty("displayName",
+                            extractOriginalName(storedName));
                     boolean video = mime.startsWith("video/");
                     String loweredName = name.toLowerCase(Locale.ROOT);
                     int flags = video
                             ? (isScreenRecording(loweredName) ? FLAG_RECORDING : FLAG_VIDEO)
                             : (isScreenshot(loweredName) ? FLAG_SCREENSHOT : FLAG_PHOTO);
+                    String defaultPath = defaultMediaPath(video);
+                    String relativePath = metadata.getProperty("relativePath", defaultPath);
                     try {
                         Uri uri = FileProvider.getUriForFile(
                                 MainActivity.this, getPackageName() + ".provider", file);
-                        long id = ((long) name.hashCode()) & 0xffffffffL;
+                        long id = ((long) storedName.hashCode()) & 0xffffffffL;
                         loaded.add(new MediaItem(uri, mime, name, id,
-                                file.lastModified() / 1000L, file.length(), flags, file));
+                                file.lastModified() / 1000L, file.length(), flags,
+                                file, name, relativePath));
                     } catch (IllegalArgumentException ignored) {
                         // Skip files outside the configured private folder.
                     }
@@ -420,6 +442,189 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private String defaultMediaPath(boolean video) {
+        return video ? "Movies/M61207/" : "Pictures/M61207/";
+    }
+
+    private String normalizeMediaPath(String sourcePath, boolean video) {
+        String fallback = defaultMediaPath(video);
+        if (sourcePath == null || sourcePath.trim().isEmpty()) return fallback;
+        String path = sourcePath.replace('\\', '/').trim();
+        if (path.startsWith("/")) {
+            String rootPath = Environment.getExternalStorageDirectory().getAbsolutePath()
+                    .replace('\\', '/') + "/";
+            if (path.startsWith(rootPath)) path = path.substring(rootPath.length());
+            else return fallback;
+        }
+        while (path.startsWith("/")) path = path.substring(1);
+        if (path.contains("../") || path.equals("..")) return fallback;
+        if (!path.endsWith("/")) path += "/";
+        return path;
+    }
+
+    private String extractOriginalName(String storedName) {
+        int first = storedName.indexOf('_');
+        int second = first >= 0 ? storedName.indexOf('_', first + 1) : -1;
+        if (first > 0 && second > first + 1 && storedName.length() > second + 1) {
+            return storedName.substring(second + 1);
+        }
+        return storedName;
+    }
+
+    private File metadataFile(File mediaFile) {
+        return new File(mediaFile.getParentFile(), mediaFile.getName() + ".meta");
+    }
+
+    private Properties readInternalMetadata(File mediaFile) {
+        Properties properties = new Properties();
+        File sidecar = metadataFile(mediaFile);
+        if (!sidecar.isFile()) return properties;
+        try (FileInputStream input = new FileInputStream(sidecar)) {
+            properties.load(input);
+        } catch (Exception ignored) { }
+        return properties;
+    }
+
+    private void writeInternalMetadata(File mediaFile, MediaItem source) {
+        Properties properties = new Properties();
+        properties.setProperty("displayName", source.displayName == null
+                ? extractOriginalName(mediaFile.getName()) : source.displayName);
+        properties.setProperty("relativePath", normalizeMediaPath(
+                source.originalRelativePath, source.mimeType.startsWith("video/")));
+        try (FileOutputStream output = new FileOutputStream(metadataFile(mediaFile))) {
+            properties.store(output, "M61207 restore information");
+            output.flush();
+            output.getFD().sync();
+        } catch (Exception ignored) {
+            // The media copy remains valid; restore will use a safe default folder.
+        }
+    }
+
+    private void restoreSelectedInternalMedia() {
+        if (!internalMode || transferInProgress) return;
+        ArrayList<MediaItem> chosen = new ArrayList<>();
+        for (MediaItem item : allMedia) {
+            if (selectedUris.contains(item.uri) && item.internalFile != null) chosen.add(item);
+        }
+        if (chosen.isEmpty()) {
+            Toast.makeText(this, "请先选择内部媒体", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        transferInProgress = true;
+        Toast.makeText(this, "正在撤销转移，恢复到系统媒体库…", Toast.LENGTH_SHORT).show();
+        mediaExecutor.execute(() -> {
+            int restored = 0;
+            int failed = 0;
+            for (MediaItem item : chosen) {
+                if (restoreInternalItem(item)) restored++;
+                else failed++;
+            }
+            final int restoredCount = restored;
+            final int failedCount = failed;
+            runOnUiThread(() -> {
+                transferInProgress = false;
+                selectionMode = false;
+                selectedUris.clear();
+                loadInternalMedia();
+                String message = "已恢复 " + restoredCount + " 项到系统媒体库";
+                if (failedCount > 0) message += "，失败 " + failedCount + " 项仍保留在内部空间";
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+            });
+        });
+    }
+
+    private boolean restoreInternalItem(MediaItem item) {
+        File source = item.internalFile;
+        if (source == null || !source.isFile() || source.length() <= 0) return false;
+        String name = item.displayName == null || item.displayName.trim().isEmpty()
+                ? extractOriginalName(source.getName()) : item.displayName;
+        String relativePath = normalizeMediaPath(item.originalRelativePath,
+                item.mimeType.startsWith("video/"));
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver resolver = getContentResolver();
+            Uri collection = item.mimeType.startsWith("video/")
+                    ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, item.mimeType);
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath);
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            Uri restoredUri = null;
+            try {
+                restoredUri = resolver.insert(collection, values);
+                if (restoredUri == null) return false;
+                long copied = 0L;
+                try (InputStream input = new FileInputStream(source);
+                     OutputStream output = resolver.openOutputStream(restoredUri, "w")) {
+                    if (output == null) throw new IOException("Media destination unavailable");
+                    byte[] buffer = new byte[64 * 1024];
+                    int read;
+                    while ((read = input.read(buffer)) != -1) {
+                        output.write(buffer, 0, read);
+                        copied += read;
+                    }
+                    output.flush();
+                }
+                if (copied != source.length()) throw new IOException("Incomplete restore copy");
+                ContentValues publish = new ContentValues();
+                publish.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                if (resolver.update(restoredUri, publish, null, null) <= 0) {
+                    throw new IOException("Unable to publish restored media");
+                }
+                source.delete();
+                File sidecar = metadataFile(source);
+                if (sidecar.exists()) sidecar.delete();
+                return true;
+            } catch (Exception ignored) {
+                if (restoredUri != null) {
+                    try { resolver.delete(restoredUri, null, null); } catch (Exception ignoredAgain) { }
+                }
+                return false;
+            }
+        }
+
+        File publicDirectory = new File(Environment.getExternalStorageDirectory(), relativePath);
+        if (!publicDirectory.exists() && !publicDirectory.mkdirs()) return false;
+        File destination = new File(publicDirectory, name);
+        if (destination.exists()) {
+            String base = name;
+            String ext = "";
+            int dot = name.lastIndexOf('.');
+            if (dot > 0) {
+                base = name.substring(0, dot);
+                ext = name.substring(dot);
+            }
+            int suffix = 1;
+            do {
+                destination = new File(publicDirectory, base + " (" + suffix++ + ")" + ext);
+            } while (destination.exists());
+        }
+        try (InputStream input = new FileInputStream(source);
+             OutputStream output = new FileOutputStream(destination)) {
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            long copied = 0L;
+            while ((read = input.read(buffer)) != -1) {
+                output.write(buffer, 0, read);
+                copied += read;
+            }
+            output.flush();
+            if (copied != source.length()) throw new IOException("Incomplete restore copy");
+            MediaScannerConnection.scanFile(this, new String[]{destination.getAbsolutePath()},
+                    new String[]{item.mimeType}, null);
+            source.delete();
+            File sidecar = metadataFile(source);
+            if (sidecar.exists()) sidecar.delete();
+            return true;
+        } catch (Exception ignored) {
+            if (destination.exists()) destination.delete();
+            return false;
+        }
+    }
+
     private void deleteSelectedInternalMedia() {
         ArrayList<File> files = new ArrayList<>();
         for (MediaItem item : allMedia) {
@@ -429,10 +634,11 @@ public final class MainActivity extends Activity {
             Toast.makeText(this, "请先选择内部媒体", Toast.LENGTH_SHORT).show();
             return;
         }
-        new AlertDialog.Builder(this)
+        AlertDialog dialog = new AlertDialog.Builder(
+                this, android.R.style.Theme_Material_Dialog_Alert)
                 .setMessage("从 APP 内部空间删除所选媒体？此操作无法撤销。")
                 .setNegativeButton("取消", null)
-                .setPositiveButton("删除", (dialog, which) -> mediaExecutor.execute(() -> {
+                .setPositiveButton("删除", (dialogInterface, which) -> mediaExecutor.execute(() -> {
                     int deleted = 0;
                     for (File file : files) if (file.delete()) deleted++;
                     final int count = deleted;
@@ -442,7 +648,19 @@ public final class MainActivity extends Activity {
                         loadInternalMedia();
                     });
                 }))
-                .show();
+                .create();
+        dialog.setOnShowListener(ignored -> {
+            int white = Color.WHITE;
+            int dark = Color.rgb(18, 18, 18);
+            if (dialog.getWindow() != null) {
+                dialog.getWindow().setBackgroundDrawableResource(android.R.color.black);
+            }
+            android.widget.TextView message = dialog.findViewById(android.R.id.message);
+            if (message != null) message.setTextColor(white);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(white);
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(white);
+        });
+        dialog.show();
     }
 
     private void transferSelectedMediaToInternal() {
@@ -493,8 +711,10 @@ public final class MainActivity extends Activity {
                     } catch (Exception ignored) {
                         // Never remove a source unless its private copy was verified.
                     }
-                    if (complete) copiedSources.add(item.uri);
-                    else {
+                    if (complete) {
+                        writeInternalMetadata(destination, item);
+                        copiedSources.add(item.uri);
+                    } else {
                         if (destination.exists()) destination.delete();
                         failed++;
                     }
@@ -574,9 +794,16 @@ public final class MainActivity extends Activity {
                     != PackageManager.PERMISSION_GRANTED) {
                 requested.add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
             }
-        } else if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
-                != PackageManager.PERMISSION_GRANTED) {
-            requested.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+        } else {
+            if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                    != PackageManager.PERMISSION_GRANTED) {
+                requested.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                    && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    != PackageManager.PERMISSION_GRANTED) {
+                requested.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+            }
         }
 
         if (!requested.isEmpty()) {
@@ -700,7 +927,9 @@ public final class MainActivity extends Activity {
                 }
 
                 Uri itemUri = ContentUris.withAppendedId(collection, id);
-                output.add(new MediaItem(itemUri, mime, name, id, date, size, flags));
+                String originalRelativePath = normalizeMediaPath(path, isVideo);
+                output.add(new MediaItem(itemUri, mime, name, id, date, size, flags,
+                        null, name, originalRelativePath));
             }
         } catch (SecurityException ignored) {
             // Media permissions can change while the query is running.
