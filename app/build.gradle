@@ -5,6 +5,7 @@ plugins {
 android {
     namespace 'com.nkjeff.m61207'
     compileSdk 35
+    ndkVersion '27.2.12479018'
 
     defaultConfig {
         applicationId 'com.nkjeff.m61207'
@@ -12,6 +13,7 @@ android {
         targetSdk 34
         versionCode 1
         versionName '1.0'
+        ndk { abiFilters 'arm64-v8a' }
     }
 
     splits {
