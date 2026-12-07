@@ -18,7 +18,6 @@ import android.os.Bundle;
 import android.provider.MediaStore;
 import android.util.Size;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -127,9 +126,6 @@ public final class MainActivity extends Activity {
     private boolean selectionMode = false;
     private boolean internalMode = false;
     private boolean transferInProgress = false;
-    private boolean trackingFourFingerGesture = false;
-    private boolean consumedFourFingerGesture = false;
-    private float fourFingerStartRadius;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -187,7 +183,6 @@ public final class MainActivity extends Activity {
             }
             return false;
         });
-        mediaGrid.setOnTouchListener((view, event) -> handleFourFingerGesture(event));
         root.addView(mediaGrid, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -210,6 +205,24 @@ public final class MainActivity extends Activity {
                 }
                 updateFilterCells();
                 applyFiltersAndSort();
+            });
+            cell.setOnLongClickListener(v -> {
+                if (filter == Filter.PHOTO) {
+                    if (!selectionMode || selectedUris.isEmpty()) {
+                        Toast.makeText(this, "请先长按媒体进入多选", Toast.LENGTH_SHORT).show();
+                    } else if (internalMode) {
+                        deleteSelectedInternalMedia();
+                    } else {
+                        transferSelectedMediaToInternal();
+                    }
+                    return true;
+                }
+                if (filter == Filter.SCREENSHOT) {
+                    if (internalMode) leaveInternalMedia();
+                    else enterInternalMedia();
+                    return true;
+                }
+                return false;
             });
             topRow.addView(cell, new LinearLayout.LayoutParams(0, dp(60), 1f));
         }
@@ -265,64 +278,6 @@ public final class MainActivity extends Activity {
 
         setContentView(root);
         updateFilterCells();
-    }
-
-    private boolean handleFourFingerGesture(MotionEvent event) {
-        int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN) {
-            trackingFourFingerGesture = false;
-            consumedFourFingerGesture = false;
-            return false;
-        }
-        if (action == MotionEvent.ACTION_POINTER_DOWN) {
-            if (event.getPointerCount() == 4 && !consumedFourFingerGesture) {
-                trackingFourFingerGesture = true;
-                fourFingerStartRadius = averageFourFingerRadius(event);
-                return true;
-            }
-            return trackingFourFingerGesture || consumedFourFingerGesture;
-        }
-        if (action == MotionEvent.ACTION_MOVE && trackingFourFingerGesture) {
-            if (event.getPointerCount() >= 4) {
-                float movement = averageFourFingerRadius(event) - fourFingerStartRadius;
-                if (Math.abs(movement) >= dp(38)) {
-                    trackingFourFingerGesture = false;
-                    consumedFourFingerGesture = true;
-                    if (movement < 0 && selectionMode) transferSelectedMediaToInternal();
-                    else if (movement > 0 && !selectionMode) enterInternalMedia();
-                }
-            }
-            return true;
-        }
-        if (action == MotionEvent.ACTION_POINTER_UP
-                && (trackingFourFingerGesture || consumedFourFingerGesture)) {
-            trackingFourFingerGesture = false;
-            return true;
-        }
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            boolean consume = trackingFourFingerGesture || consumedFourFingerGesture;
-            trackingFourFingerGesture = false;
-            consumedFourFingerGesture = false;
-            return consume;
-        }
-        return trackingFourFingerGesture || consumedFourFingerGesture;
-    }
-
-    private float averageFourFingerRadius(MotionEvent event) {
-        float centerX = 0f, centerY = 0f;
-        for (int i = 0; i < 4; i++) {
-            centerX += event.getX(i);
-            centerY += event.getY(i);
-        }
-        centerX /= 4f;
-        centerY /= 4f;
-        float total = 0f;
-        for (int i = 0; i < 4; i++) {
-            float dx = event.getX(i) - centerX;
-            float dy = event.getY(i) - centerY;
-            total += (float) Math.sqrt(dx * dx + dy * dy);
-        }
-        return total / 4f;
     }
 
     private void enterInternalMedia() {
@@ -552,6 +507,11 @@ public final class MainActivity extends Activity {
 
     private void finishTransferToInternal(ArrayList<Uri> copiedSources, int failedCount) {
         transferInProgress = false;
+        if (copiedSources.isEmpty()) {
+            Toast.makeText(this, "转移失败，原媒体未删除", Toast.LENGTH_LONG).show();
+            updateSelectionUi();
+            return;
+        }
         internalMode = true;
         selectionMode = false;
         selectedUris.clear();
@@ -559,10 +519,6 @@ public final class MainActivity extends Activity {
         updateFilterCells();
         updateSelectionUi();
         loadInternalMedia();
-        if (copiedSources.isEmpty()) {
-            Toast.makeText(this, "转移失败，原媒体未删除", Toast.LENGTH_LONG).show();
-            return;
-        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 android.app.PendingIntent request = MediaStore.createDeleteRequest(
