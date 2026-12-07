@@ -370,6 +370,7 @@ public final class MainActivity extends Activity {
         }
     }
 
+    // Public shared-storage location; unlike internal_archive this is never app-private.
     private String externalArchivePath(boolean video) {
         return video ? "Movies/M61207 Archive/" : "Pictures/M61207 Archive/";
     }
