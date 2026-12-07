@@ -962,10 +962,6 @@ public final class MainActivity extends Activity {
     }
 
     private void startExternalArchiveMove(ArrayList<MediaItem> chosen, boolean toArchive) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            Toast.makeText(this, "外部归档需要 Android 10 或更高版本", Toast.LENGTH_LONG).show();
-            return;
-        }
         pendingExternalArchiveItems.clear();
         pendingExternalArchiveItems.addAll(chosen);
         pendingExternalArchiveToArchive = toArchive;
@@ -1058,18 +1054,17 @@ public final class MainActivity extends Activity {
     }
 
     private void cancelExternalArchiveMove(String message) {
-        if (pendingExternalArchiveToArchive) {
-            android.content.SharedPreferences.Editor editor = externalArchivePreferences().edit();
-            for (MediaItem item : pendingExternalArchiveItems) editor.remove(item.uri.toString());
-            editor.apply();
-        }
+        // Keep any saved original paths: a batch may have partially moved before a
+        // recoverable permission prompt was cancelled. Unmoved media are filtered
+        // out of the archive view and a later move safely overwrites their entry.
         pendingExternalArchiveItems.clear();
         transferInProgress = false;
         selectionMode = false;
         selectedUris.clear();
         updateSelectionUi();
         Toast.makeText(this, message, Toast.LENGTH_LONG).show();
-        loadMedia();
+        if (archiveMode) loadArchiveMedia();
+        else loadMedia();
     }
 
     private void finishExternalArchiveMove(int movedCount, int failedCount) {
