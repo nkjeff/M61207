@@ -2,7 +2,6 @@ package com.nkjeff.m61207;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.ContentResolver;
@@ -68,6 +67,7 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_MEDIA = 61207;
     private static final int REQUEST_DELETE = 61208;
     private static final int REQUEST_TRANSFER_DELETE = 61209;
+    private static final int REQUEST_ARCHIVE_EXTERNAL_DELETE = 61210;
 
     private enum Filter {
         PHOTO("照片", FLAG_PHOTO),
@@ -141,7 +141,9 @@ public final class MainActivity extends Activity {
     private boolean sortBySize = false;
     private boolean selectionMode = false;
     private boolean internalMode = false;
+    private boolean archiveMode = false;
     private boolean transferInProgress = false;
+    private final ArrayList<File> pendingExternalArchiveFiles = new ArrayList<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -224,7 +226,9 @@ public final class MainActivity extends Activity {
             });
             cell.setOnLongClickListener(v -> {
                 if (filter == Filter.PHOTO) {
-                    if (!selectionMode || selectedUris.isEmpty()) {
+                    if (archiveMode) {
+                        Toast.makeText(this, "请长按“录屏”将选中媒体移出归档", Toast.LENGTH_SHORT).show();
+                    } else if (!selectionMode || selectedUris.isEmpty()) {
                         Toast.makeText(this, "请先长按媒体进入多选", Toast.LENGTH_SHORT).show();
                     } else if (internalMode) {
                         restoreSelectedInternalMedia();
@@ -236,6 +240,22 @@ public final class MainActivity extends Activity {
                 if (filter == Filter.SCREENSHOT) {
                     if (internalMode) leaveInternalMedia();
                     else enterInternalMedia();
+                    return true;
+                }
+                if (filter == Filter.VIDEO) {
+                    toggleArchiveMode();
+                    return true;
+                }
+                if (filter == Filter.RECORDING) {
+                    if (!selectionMode || selectedUris.isEmpty()) {
+                        Toast.makeText(this, "请先长按媒体进入多选", Toast.LENGTH_SHORT).show();
+                    } else if (internalMode) {
+                        moveSelectedInternalArchive();
+                    } else if (archiveMode) {
+                        restoreSelectedExternalArchive();
+                    } else {
+                        archiveSelectedExternalMedia();
+                    }
                     return true;
                 }
                 return false;
@@ -251,6 +271,7 @@ public final class MainActivity extends Activity {
         bottomCells[0] = createCell("刷新");
         bottomCells[0].setOnClickListener(v -> {
             if (selectionMode) exitSelectionMode();
+            else if (archiveMode) toggleArchiveMode();
             else if (internalMode) leaveInternalMedia();
             else requestMissingPermissionsOrLoad();
         });
@@ -299,6 +320,7 @@ public final class MainActivity extends Activity {
     private void enterInternalMedia() {
         if (internalMode) return;
         internalMode = true;
+        archiveMode = false;
         selectionMode = false;
         selectedUris.clear();
         activeFilters.clear();
@@ -310,6 +332,7 @@ public final class MainActivity extends Activity {
     private void leaveInternalMedia() {
         if (!internalMode) return;
         internalMode = false;
+        archiveMode = false;
         selectionMode = false;
         selectedUris.clear();
         activeFilters.clear();
@@ -318,10 +341,33 @@ public final class MainActivity extends Activity {
         loadMedia();
     }
 
+    private void toggleArchiveMode() {
+        if (transferInProgress) return;
+        archiveMode = !archiveMode;
+        selectionMode = false;
+        selectedUris.clear();
+        activeFilters.clear();
+        updateFilterCells();
+        updateSelectionUi();
+        if (archiveMode) loadArchiveMedia();
+        else if (internalMode) loadInternalMedia();
+        else loadMedia();
+    }
+
     private void loadInternalMedia() {
+        loadLocalMedia("private_media", true, false);
+    }
+
+    private void loadArchiveMedia() {
+        if (internalMode) loadLocalMedia("internal_archive", true, true);
+        else loadLocalMedia("external_archive", false, true);
+    }
+
+    private void loadLocalMedia(String directoryName, boolean expectedInternalMode,
+                                boolean expectedArchiveMode) {
         mediaExecutor.execute(() -> {
             ArrayList<MediaItem> loaded = new ArrayList<>();
-            File directory = new File(getFilesDir(), "private_media");
+            File directory = new File(getFilesDir(), directoryName);
             File[] files = directory.listFiles();
             if (files != null) {
                 for (File file : files) {
@@ -334,15 +380,13 @@ public final class MainActivity extends Activity {
                             .getMimeTypeFromExtension(extension);
                     if (mime == null || (!mime.startsWith("image/") && !mime.startsWith("video/"))) continue;
                     Properties metadata = readInternalMetadata(file);
-                    String name = metadata.getProperty("displayName",
-                            extractOriginalName(storedName));
+                    String name = metadata.getProperty("displayName", extractOriginalName(storedName));
                     boolean video = mime.startsWith("video/");
                     String loweredName = name.toLowerCase(Locale.ROOT);
                     int flags = video
                             ? (isScreenRecording(loweredName) ? FLAG_RECORDING : FLAG_VIDEO)
                             : (isScreenshot(loweredName) ? FLAG_SCREENSHOT : FLAG_PHOTO);
-                    String defaultPath = defaultMediaPath(video);
-                    String relativePath = metadata.getProperty("relativePath", defaultPath);
+                    String relativePath = metadata.getProperty("relativePath", defaultMediaPath(video));
                     try {
                         Uri uri = FileProvider.getUriForFile(
                                 MainActivity.this, getPackageName() + ".provider", file);
@@ -351,12 +395,12 @@ public final class MainActivity extends Activity {
                                 file.lastModified() / 1000L, file.length(), flags,
                                 file, name, relativePath));
                     } catch (IllegalArgumentException ignored) {
-                        // Skip files outside the configured private folder.
+                        // Ignore files outside the configured private directories.
                     }
                 }
             }
             runOnUiThread(() -> {
-                if (!internalMode) return;
+                if (internalMode != expectedInternalMode || archiveMode != expectedArchiveMode) return;
                 allMedia.clear();
                 allMedia.addAll(loaded);
                 applyFiltersAndSort();
@@ -381,7 +425,8 @@ public final class MainActivity extends Activity {
     private void updateFilterCells() {
         Filter[] filters = Filter.values();
         for (int i = 0; i < filters.length; i++) {
-            boolean selected = activeFilters.contains(filters[i]);
+            boolean selected = activeFilters.contains(filters[i])
+                    || (filters[i] == Filter.VIDEO && archiveMode);
             filterCells[i].setBackgroundColor(selected ? 0xCCFFFFFF : 0x99000000);
             filterCells[i].setTextColor(selected ? BLACK : WHITE);
         }
@@ -407,7 +452,7 @@ public final class MainActivity extends Activity {
             bottomCells[2].setText("已选" + selectedUris.size());
             bottomCells[3].setText("删除");
         } else {
-            bottomCells[0].setText(internalMode ? "返回" : "刷新");
+            bottomCells[0].setText((internalMode || archiveMode) ? "返回" : "刷新");
             bottomCells[1].setText(columnCount + "列");
             bottomCells[2].setText(useOr ? "或" : "和");
             bottomCells[3].setText(sortBySize ? "大到小" : "新到旧");
@@ -416,7 +461,7 @@ public final class MainActivity extends Activity {
     }
 
     private void deleteSelectedMedia() {
-        if (internalMode) {
+        if (internalMode || archiveMode) {
             deleteSelectedInternalMedia();
             return;
         }
@@ -631,36 +676,267 @@ public final class MainActivity extends Activity {
             if (selectedUris.contains(item.uri) && item.internalFile != null) files.add(item.internalFile);
         }
         if (files.isEmpty()) {
+            Toast.makeText(this, "请先选择媒体", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        mediaExecutor.execute(() -> {
+            int deleted = 0;
+            for (File file : files) if (deleteLocalMediaFile(file)) deleted++;
+            final int count = deleted;
+            runOnUiThread(() -> {
+                Toast.makeText(this, "已直接删除 " + count + " 项", Toast.LENGTH_SHORT).show();
+                exitSelectionMode();
+                if (archiveMode) loadArchiveMedia();
+                else loadInternalMedia();
+            });
+        });
+    }
+
+    private boolean deleteLocalMediaFile(File mediaFile) {
+        if (mediaFile == null) return false;
+        boolean deleted = !mediaFile.exists() || mediaFile.delete();
+        File sidecar = metadataFile(mediaFile);
+        if (sidecar.exists()) sidecar.delete();
+        return deleted;
+    }
+
+    private void deleteLocalMediaFiles(List<File> files) {
+        if (files != null) for (File file : files) deleteLocalMediaFile(file);
+    }
+
+    private File uniqueFile(File directory, String requestedName) {
+        File destination = new File(directory, requestedName);
+        if (!destination.exists()) return destination;
+        String base = requestedName;
+        String extension = "";
+        int dot = requestedName.lastIndexOf('.');
+        if (dot > 0) {
+            base = requestedName.substring(0, dot);
+            extension = requestedName.substring(dot);
+        }
+        int suffix = 1;
+        do {
+            destination = new File(directory, base + " (" + suffix++ + ")" + extension);
+        } while (destination.exists());
+        return destination;
+    }
+
+    private boolean copyFile(File source, File destination) {
+        try (InputStream input = new FileInputStream(source);
+             OutputStream output = new FileOutputStream(destination)) {
+            byte[] buffer = new byte[32 * 1024];
+            int read;
+            long copied = 0L;
+            while ((read = input.read(buffer)) != -1) {
+                output.write(buffer, 0, read);
+                copied += read;
+            }
+            output.flush();
+            return copied == source.length();
+        } catch (Exception ignored) {
+            if (destination.exists()) destination.delete();
+            return false;
+        }
+    }
+
+    private boolean moveLocalMediaFile(File source, File destinationDirectory) {
+        if (source == null || !source.isFile()) return false;
+        if (!destinationDirectory.exists() && !destinationDirectory.mkdirs()) return false;
+        File destination = uniqueFile(destinationDirectory, source.getName());
+        if (!source.renameTo(destination)) return false;
+        File sourceSidecar = metadataFile(source);
+        if (sourceSidecar.exists()) {
+            File destinationSidecar = metadataFile(destination);
+            if (!sourceSidecar.renameTo(destinationSidecar)) {
+                if (!copyFile(sourceSidecar, destinationSidecar)) {
+                    destination.renameTo(source);
+                    return false;
+                }
+                sourceSidecar.delete();
+            }
+        }
+        return true;
+    }
+
+    private File copyMediaToDirectory(MediaItem item, File directory) {
+        if (!directory.exists() && !directory.mkdirs()) return null;
+        String safeName = item.displayName == null ? "media" : item.displayName;
+        safeName = safeName.replace('/', '_').replace((char) 92, '_').trim();
+        if (safeName.isEmpty()) safeName = "media";
+        File destination = uniqueFile(directory, System.currentTimeMillis() + "_"
+                + UUID.randomUUID().toString().substring(0, 8) + "_" + safeName);
+        try (InputStream input = getContentResolver().openInputStream(item.uri);
+             FileOutputStream output = new FileOutputStream(destination)) {
+            if (input == null) throw new IOException("Media input unavailable");
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            long copied = 0L;
+            while ((read = input.read(buffer)) != -1) {
+                output.write(buffer, 0, read);
+                copied += read;
+            }
+            output.flush();
+            output.getFD().sync();
+            if (copied <= 0 || (item.size > 0 && copied != item.size)) {
+                throw new IOException("Incomplete media copy");
+            }
+            writeInternalMetadata(destination, item);
+            return destination;
+        } catch (Exception ignored) {
+            deleteLocalMediaFile(destination);
+            return null;
+        }
+    }
+
+    private void archiveSelectedExternalMedia() {
+        if (internalMode || archiveMode || transferInProgress) return;
+        if (selectedUris.isEmpty()) {
+            Toast.makeText(this, "请先选择媒体", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ArrayList<MediaItem> chosen = new ArrayList<>();
+        for (MediaItem item : allMedia) if (selectedUris.contains(item.uri)) chosen.add(item);
+        if (chosen.isEmpty()) {
+            Toast.makeText(this, "没有可归档的媒体", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        transferInProgress = true;
+        Toast.makeText(this, "正在复制到外部归档…", Toast.LENGTH_SHORT).show();
+        mediaExecutor.execute(() -> {
+            ArrayList<Uri> copiedSources = new ArrayList<>();
+            ArrayList<File> copiedFiles = new ArrayList<>();
+            int failed = 0;
+            File directory = new File(getFilesDir(), "external_archive");
+            for (MediaItem item : chosen) {
+                File archived = copyMediaToDirectory(item, directory);
+                if (archived != null) {
+                    copiedSources.add(item.uri);
+                    copiedFiles.add(archived);
+                } else failed++;
+            }
+            final int failureCount = failed;
+            runOnUiThread(() -> finishExternalArchiveCopy(copiedSources, copiedFiles, failureCount));
+        });
+    }
+
+    private void finishExternalArchiveCopy(ArrayList<Uri> copiedSources,
+                                           ArrayList<File> copiedFiles, int failedCount) {
+        transferInProgress = false;
+        if (copiedSources.isEmpty()) {
+            Toast.makeText(this, "归档失败，原媒体未删除", Toast.LENGTH_LONG).show();
+            updateSelectionUi();
+            return;
+        }
+        selectionMode = false;
+        selectedUris.clear();
+        updateSelectionUi();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            pendingExternalArchiveFiles.clear();
+            pendingExternalArchiveFiles.addAll(copiedFiles);
+            try {
+                android.app.PendingIntent request = MediaStore.createDeleteRequest(
+                        getContentResolver(), copiedSources);
+                startIntentSenderForResult(request.getIntentSender(),
+                        REQUEST_ARCHIVE_EXTERNAL_DELETE, null, 0, 0, 0);
+                String message = "已准备归档 " + copiedFiles.size() + " 项，请确认移除系统原件";
+                if (failedCount > 0) message += "，复制失败 " + failedCount + " 项";
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+            } catch (Exception ignored) {
+                ArrayList<File> cleanup = new ArrayList<>(copiedFiles);
+                pendingExternalArchiveFiles.clear();
+                mediaExecutor.execute(() -> deleteLocalMediaFiles(cleanup));
+                Toast.makeText(this, "无法移除系统原件，归档已撤销", Toast.LENGTH_LONG).show();
+                loadMedia();
+            }
+        } else {
+            mediaExecutor.execute(() -> {
+                int archived = 0;
+                for (int i = 0; i < copiedSources.size(); i++) {
+                    boolean removed = false;
+                    try { removed = getContentResolver().delete(copiedSources.get(i), null, null) > 0; }
+                    catch (SecurityException ignored) { }
+                    if (removed) archived++;
+                    else deleteLocalMediaFile(copiedFiles.get(i));
+                }
+                final int archivedCount = archived;
+                runOnUiThread(() -> {
+                    String message = "已归档 " + archivedCount + " 项";
+                    if (failedCount > 0 || archivedCount < copiedSources.size()) {
+                        message += "，未完成 " + (failedCount + copiedSources.size() - archivedCount) + " 项";
+                    }
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                    loadMedia();
+                });
+            });
+        }
+    }
+
+    private void restoreSelectedExternalArchive() {
+        if (internalMode || !archiveMode || transferInProgress) return;
+        ArrayList<MediaItem> chosen = new ArrayList<>();
+        for (MediaItem item : allMedia) {
+            if (selectedUris.contains(item.uri) && item.internalFile != null) chosen.add(item);
+        }
+        if (chosen.isEmpty()) {
+            Toast.makeText(this, "请先选择归档媒体", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        transferInProgress = true;
+        Toast.makeText(this, "正在移出外部归档…", Toast.LENGTH_SHORT).show();
+        mediaExecutor.execute(() -> {
+            int restored = 0;
+            int failed = 0;
+            for (MediaItem item : chosen) {
+                if (restoreInternalItem(item)) restored++;
+                else failed++;
+            }
+            final int restoredCount = restored;
+            final int failedCount = failed;
+            runOnUiThread(() -> {
+                transferInProgress = false;
+                selectionMode = false;
+                selectedUris.clear();
+                loadArchiveMedia();
+                String message = "已移出归档 " + restoredCount + " 项";
+                if (failedCount > 0) message += "，失败 " + failedCount + " 项仍保留在归档";
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+            });
+        });
+    }
+
+    private void moveSelectedInternalArchive() {
+        if (!internalMode || transferInProgress) return;
+        ArrayList<MediaItem> chosen = new ArrayList<>();
+        for (MediaItem item : allMedia) {
+            if (selectedUris.contains(item.uri) && item.internalFile != null) chosen.add(item);
+        }
+        if (chosen.isEmpty()) {
             Toast.makeText(this, "请先选择内部媒体", Toast.LENGTH_SHORT).show();
             return;
         }
-        AlertDialog dialog = new AlertDialog.Builder(
-                this, android.R.style.Theme_Material_Dialog_Alert)
-                .setMessage("从 APP 内部空间删除所选媒体？此操作无法撤销。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("删除", (dialogInterface, which) -> mediaExecutor.execute(() -> {
-                    int deleted = 0;
-                    for (File file : files) if (file.delete()) deleted++;
-                    final int count = deleted;
-                    runOnUiThread(() -> {
-                        Toast.makeText(this, "已删除 " + count + " 项", Toast.LENGTH_SHORT).show();
-                        exitSelectionMode();
-                        loadInternalMedia();
-                    });
-                }))
-                .create();
-        dialog.setOnShowListener(ignored -> {
-            int white = Color.WHITE;
-            int dark = Color.rgb(18, 18, 18);
-            if (dialog.getWindow() != null) {
-                dialog.getWindow().setBackgroundDrawableResource(android.R.color.black);
+        boolean movingIntoArchive = !archiveMode;
+        File destinationDirectory = new File(getFilesDir(),
+                movingIntoArchive ? "internal_archive" : "private_media");
+        transferInProgress = true;
+        Toast.makeText(this, movingIntoArchive ? "正在移入内部归档…" : "正在移出内部归档…",
+                Toast.LENGTH_SHORT).show();
+        mediaExecutor.execute(() -> {
+            int moved = 0;
+            for (MediaItem item : chosen) {
+                if (moveLocalMediaFile(item.internalFile, destinationDirectory)) moved++;
             }
-            android.widget.TextView message = dialog.findViewById(android.R.id.message);
-            if (message != null) message.setTextColor(white);
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(white);
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(white);
+            final int movedCount = moved;
+            runOnUiThread(() -> {
+                transferInProgress = false;
+                selectionMode = false;
+                selectedUris.clear();
+                if (archiveMode) loadArchiveMedia();
+                else loadInternalMedia();
+                Toast.makeText(this,
+                        (movingIntoArchive ? "已移入内部归档 " : "已移出内部归档 ") + movedCount + " 项",
+                        Toast.LENGTH_LONG).show();
+            });
         });
-        dialog.show();
     }
 
     private void transferSelectedMediaToInternal() {
@@ -773,6 +1049,26 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, "删除完成", Toast.LENGTH_SHORT).show();
                 exitSelectionMode(); loadMedia();
             } else Toast.makeText(this, "已取消删除", Toast.LENGTH_SHORT).show();
+        } else if (requestCode == REQUEST_ARCHIVE_EXTERNAL_DELETE) {
+            ArrayList<File> archivedFiles = new ArrayList<>(pendingExternalArchiveFiles);
+            pendingExternalArchiveFiles.clear();
+            selectionMode = false;
+            selectedUris.clear();
+            if (resultCode == RESULT_OK) {
+                Toast.makeText(this, "已移入外部归档 " + archivedFiles.size() + " 项",
+                        Toast.LENGTH_LONG).show();
+                loadMedia();
+            } else {
+                mediaExecutor.execute(() -> {
+                    deleteLocalMediaFiles(archivedFiles);
+                    runOnUiThread(() -> {
+                        Toast.makeText(this, "未获得移除原件的授权，归档已撤销，原媒体保留",
+                                Toast.LENGTH_LONG).show();
+                        loadMedia();
+                    });
+                });
+            }
+            updateSelectionUi();
         } else if (requestCode == REQUEST_TRANSFER_DELETE) {
             if (resultCode == RESULT_OK) {
                 Toast.makeText(this, "媒体已转移到 APP 内部空间", Toast.LENGTH_LONG).show();
@@ -856,6 +1152,7 @@ public final class MainActivity extends Activity {
             if (readVideos) queryVideos(loaded);
 
             runOnUiThread(() -> {
+                if (internalMode || archiveMode) return;
                 allMedia.clear();
                 allMedia.addAll(loaded);
                 applyFiltersAndSort();
@@ -954,7 +1251,9 @@ public final class MainActivity extends Activity {
     }
 
     private boolean isScreenRecording(String value) {
-        return value.contains("screenrecord")
+        return value.startsWith("record")
+                || value.contains("record_")
+                || value.contains("screenrecord")
                 || value.contains("screen_record")
                 || value.contains("screen record")
                 || value.contains("screencast")
@@ -1142,6 +1441,10 @@ public final class MainActivity extends Activity {
     public void onBackPressed() {
         if (selectionMode) {
             exitSelectionMode();
+            return;
+        }
+        if (archiveMode) {
+            toggleArchiveMode();
             return;
         }
         if (internalMode) {
