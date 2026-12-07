@@ -1,0 +1,60 @@
+name: Android ARM64 APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android platform
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build minified ARM64 release APK
+        run: gradle --no-daemon assembleRelease
+
+      - name: Prepare APK and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*arm64-v8a*.apk' -print -quit)"
+          if [ -z "$APK" ]; then
+            echo "ARM64-v8a APK was not generated."
+            find app/build/outputs/apk -type f -print || true
+            exit 1
+          fi
+          mkdir -p dist
+          cp "$APK" dist/M61207-arm64-v8a.apk
+          cd dist
+          sha256sum M61207-arm64-v8a.apk > SHA256SUMS.txt
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: M61207-arm64-v8a-apk
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
