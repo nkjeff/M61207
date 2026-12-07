@@ -315,6 +315,7 @@ public final class MainActivity extends Activity {
 
         setContentView(root);
         updateFilterCells();
+        updateModeIndicatorCells();
     }
 
     private void enterInternalMedia() {
@@ -425,10 +426,23 @@ public final class MainActivity extends Activity {
     private void updateFilterCells() {
         Filter[] filters = Filter.values();
         for (int i = 0; i < filters.length; i++) {
-            boolean selected = activeFilters.contains(filters[i])
-                    || (filters[i] == Filter.VIDEO && archiveMode);
+            boolean selected = activeFilters.contains(filters[i]);
             filterCells[i].setBackgroundColor(selected ? 0xCCFFFFFF : 0x99000000);
             filterCells[i].setTextColor(selected ? BLACK : WHITE);
+        }
+    }
+
+    private void updateModeIndicatorCells() {
+        int activeIndex;
+        if (internalMode) {
+            activeIndex = archiveMode ? 3 : 2;
+        } else {
+            activeIndex = archiveMode ? 1 : 0;
+        }
+        for (int i = 0; i < bottomCells.length; i++) {
+            boolean active = i == activeIndex;
+            bottomCells[i].setBackgroundColor(active ? 0xCCFFFFFF : 0x99000000);
+            bottomCells[i].setTextColor(active ? BLACK : WHITE);
         }
     }
 
@@ -457,6 +471,7 @@ public final class MainActivity extends Activity {
             bottomCells[2].setText(useOr ? "或" : "和");
             bottomCells[3].setText(sortBySize ? "大到小" : "新到旧");
         }
+        updateModeIndicatorCells();
         if (mediaAdapter != null) mediaAdapter.notifyDataSetChanged();
     }
 
