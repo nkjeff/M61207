@@ -1486,6 +1486,87 @@ public final class MainActivity extends Activity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
+    private final class MediaTile extends FrameLayout {
+        final ImageView thumbnail;
+        final TextView fileSize;
+        String boundKey;
+
+        MediaTile() {
+            super(MainActivity.this);
+            setBackgroundColor(BLACK);
+            setClipToPadding(true);
+
+            thumbnail = new ImageView(MainActivity.this);
+            thumbnail.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            thumbnail.setBackgroundColor(BLACK);
+            addView(thumbnail, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+
+            fileSize = new TextView(MainActivity.this);
+            fileSize.setTextColor(Color.WHITE);
+            fileSize.setTextSize(11);
+            fileSize.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
+            fileSize.setGravity(Gravity.CENTER);
+            fileSize.setIncludeFontPadding(false);
+            fileSize.setSingleLine(true);
+            fileSize.setMaxLines(1);
+            fileSize.setBackgroundColor(Color.TRANSPARENT);
+            fileSize.setShadowLayer(dp(1), 0f, dp(1), Color.BLACK);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                fileSize.setAutoSizeTextTypeUniformWithConfiguration(8, 11, 1,
+                        android.util.TypedValue.COMPLEX_UNIT_SP);
+            }
+            FrameLayout.LayoutParams labelParams = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+            labelParams.leftMargin = dp(1);
+            labelParams.rightMargin = dp(1);
+            addView(fileSize, labelParams);
+
+            setLayoutParams(new AbsListView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int width = MeasureSpec.getSize(widthMeasureSpec);
+            int height = Math.round(width * 16f / 9f);
+            setMeasuredDimension(width, height);
+            int childWidth = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY);
+            int childHeight = MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY);
+            thumbnail.measure(childWidth, childHeight);
+            fileSize.measure(
+                    MeasureSpec.makeMeasureSpec(Math.max(0, width - dp(2)), MeasureSpec.AT_MOST),
+                    MeasureSpec.makeMeasureSpec(height, MeasureSpec.AT_MOST));
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            int width = right - left;
+            int height = bottom - top;
+            thumbnail.layout(0, 0, width, height);
+            int labelWidth = fileSize.getMeasuredWidth();
+            int labelHeight = fileSize.getMeasuredHeight();
+            int labelLeft = (width - labelWidth) / 2;
+            int labelTop = (height - labelHeight) / 2;
+            fileSize.layout(labelLeft, labelTop, labelLeft + labelWidth, labelTop + labelHeight);
+        }
+    }
+
+    private String formatVideoFileSize(long bytes) {
+        if (bytes < 0) return "--";
+        if (bytes < 1024L) return bytes + " B";
+        final String[] units = {"KB", "MB", "GB", "TB"};
+        double value = bytes;
+        int unit = -1;
+        do {
+            value /= 1024.0;
+            unit++;
+        } while (value >= 1024.0 && unit < units.length - 1);
+        return String.format(Locale.ROOT, "%.1f %s", value, units[unit]);
+    }
+
     private final class MediaAdapter extends BaseAdapter {
         @Override
         public int getCount() {
@@ -1504,41 +1585,32 @@ public final class MainActivity extends Activity {
 
         @Override
         public View getView(int position, View convertView, ViewGroup parent) {
-            ImageView tile;
-            if (convertView instanceof ImageView) {
-                tile = (ImageView) convertView;
-            } else {
-                tile = new ImageView(MainActivity.this) {
-                    @Override
-                    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-                        int width = MeasureSpec.getSize(widthMeasureSpec);
-                        int height = Math.round(width * 16f / 9f);
-                        setMeasuredDimension(width, height);
-                    }
-                };
-                tile.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                tile.setBackgroundColor(BLACK);
-                tile.setLayoutParams(new AbsListView.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            }
+            MediaTile tile = convertView instanceof MediaTile
+                    ? (MediaTile) convertView : new MediaTile();
 
             MediaItem item = getItem(position);
             String key = item.uri.toString();
+            tile.boundKey = key;
             tile.setTag(key);
             boolean selected = selectionMode && selectedUris.contains(item.uri);
-            tile.setImageAlpha(selected ? 105 : 255);
+            tile.thumbnail.setImageAlpha(selected ? 105 : 255);
             tile.setBackgroundColor(selected ? 0x66FFFFFF : BLACK);
-            tile.setImageDrawable(null);
+            tile.thumbnail.setImageDrawable(null);
+
+            boolean isVideo = item.mimeType != null && item.mimeType.startsWith("video/");
+            tile.fileSize.setVisibility(isVideo ? View.VISIBLE : View.GONE);
+            if (isVideo) tile.fileSize.setText(formatVideoFileSize(item.size));
 
             int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / columnCount);
             int height = Math.max(1, Math.round(width * 16f / 9f));
-            final ImageView targetTile = tile;
+            final MediaTile targetTile = tile;
             mediaExecutor.execute(() -> {
                 Bitmap bitmap = loadThumbnail(item, width, height);
                 if (bitmap != null) {
                     runOnUiThread(() -> {
-                        Object currentTag = targetTile.getTag();
-                        if (key.equals(currentTag)) targetTile.setImageBitmap(bitmap);
+                        if (key.equals(targetTile.boundKey)) {
+                            targetTile.thumbnail.setImageBitmap(bitmap);
+                        }
                     });
                 }
             });
