@@ -488,12 +488,13 @@ public final class MainActivity extends Activity {
 
             int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / columnCount);
             int height = Math.max(1, Math.round(width * 16f / 9f));
+            final ImageView targetTile = tile;
             mediaExecutor.execute(() -> {
                 Bitmap bitmap = loadThumbnail(item, width, height);
                 if (bitmap != null) {
                     runOnUiThread(() -> {
-                        Object currentTag = tile.getTag();
-                        if (key.equals(currentTag)) tile.setImageBitmap(bitmap);
+                        Object currentTag = targetTile.getTag();
+                        if (key.equals(currentTag)) targetTile.setImageBitmap(bitmap);
                     });
                 }
             });
