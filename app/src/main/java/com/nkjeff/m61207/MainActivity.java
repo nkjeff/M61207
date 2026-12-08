@@ -130,11 +130,11 @@ public final class MainActivity extends Activity {
 
     private final EnumSet<Filter> activeFilters = EnumSet.noneOf(Filter.class);
     private final ExecutorService mediaExecutor = Executors.newFixedThreadPool(2);
-    // Thumbnail work is isolated from MediaStore scans and kept in a bounded queue.
-    // This prevents fast scrolling through large libraries from building an unbounded backlog.
-    private final ThreadPoolExecutor thumbnailExecutor = new ThreadPoolExecutor(
-            2, 2, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(48),
-            new ThreadPoolExecutor.DiscardOldestPolicy());
+    // Keep every visible thumbnail request queued. DiscardOldestPolicy silently drops
+    // requests when private-file decoding is slower, leaving permanent black grid cells.
+    private final ExecutorService thumbnailExecutor = Executors.newFixedThreadPool(2);
+    private final Set<String> thumbnailRequests =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final LruCache<String, Bitmap> thumbnailCache = new LruCache<String, Bitmap>(
             (int) Math.max(4L * 1024L * 1024L, Runtime.getRuntime().maxMemory() / 12L)) {
         @Override
@@ -1625,20 +1625,24 @@ public final class MainActivity extends Activity {
                     tile.thumbnail.setImageBitmap(cachedThumbnail);
                     tile.displayedThumbnail = cachedThumbnail;
                 }
-            } else {
+            } else if (thumbnailRequests.add(key)) {
                 final MediaTile targetTile = tile;
-                // Do not clear or replace an already displayed thumbnail when a routine
-                // adapter rebind concerns the same media item.
+                // Deduplicate requests while ensuring no item is silently discarded.
+                // Results are cached even if the recycled tile has since moved to another item.
                 thumbnailExecutor.execute(() -> {
-                    Bitmap bitmap = loadThumbnail(item, width, height);
-                    if (bitmap != null) {
-                        thumbnailCache.put(key, bitmap);
-                        runOnUiThread(() -> {
-                            if (key.equals(targetTile.boundKey)) {
-                                targetTile.thumbnail.setImageBitmap(bitmap);
-                                targetTile.displayedThumbnail = bitmap;
-                            }
-                        });
+                    try {
+                        Bitmap bitmap = loadThumbnail(item, width, height);
+                        if (bitmap != null) {
+                            thumbnailCache.put(key, bitmap);
+                            runOnUiThread(() -> {
+                                if (key.equals(targetTile.boundKey)) {
+                                    targetTile.thumbnail.setImageBitmap(bitmap);
+                                    targetTile.displayedThumbnail = bitmap;
+                                }
+                            });
+                        }
+                    } finally {
+                        thumbnailRequests.remove(key);
                     }
                 });
             }
