@@ -241,9 +241,14 @@ public final class MainActivity extends Activity {
         });
         mediaGrid.setOnItemLongClickListener((parent, view, position, id) -> {
             if (position >= 0 && position < visibleMedia.size()) {
+                boolean wasSelectionMode = selectionMode;
                 if (!selectionMode) { selectionMode = true; selectedUris.clear(); }
                 MediaItem item = visibleMedia.get(position);
-                selectedUris.add(item.uri);
+                if (wasSelectionMode) {
+                    if (!selectedUris.add(item.uri)) selectedUris.remove(item.uri);
+                } else {
+                    selectedUris.add(item.uri);
+                }
                 beginSwipeSelection(item, view, position);
                 updateSelectionUi();
                 return true;
