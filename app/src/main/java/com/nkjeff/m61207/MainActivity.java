@@ -2,6 +2,7 @@ package com.nkjeff.m61207;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.ContentResolver;
@@ -1688,13 +1689,31 @@ public final class MainActivity extends Activity {
     }
 
     private void openMedia(MediaItem item) {
+        String mimeType = null;
+        try {
+            mimeType = getContentResolver().getType(item.uri);
+        } catch (Exception ignored) {
+            // Fall back to the MIME type captured when the media list was loaded.
+        }
+        if (mimeType == null || mimeType.trim().isEmpty()) {
+            mimeType = item.mimeType;
+        }
+        if (mimeType == null || mimeType.trim().isEmpty()
+                || "*/*".equals(mimeType)) {
+            mimeType = (item.flags & (FLAG_VIDEO | FLAG_RECORDING)) != 0
+                    ? "video/*" : "image/*";
+        }
+
         Intent intent = new Intent(Intent.ACTION_VIEW);
-        intent.setDataAndType(item.uri, item.mimeType);
+        intent.setDataAndType(item.uri, mimeType);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.setClipData(ClipData.newRawUri(item.displayName, item.uri));
         try {
             startActivity(intent);
         } catch (Exception ignored) {
             Intent chooser = Intent.createChooser(intent, null);
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            chooser.setClipData(ClipData.newRawUri(item.displayName, item.uri));
             try {
                 startActivity(chooser);
             } catch (Exception ignoredAgain) {
