@@ -74,8 +74,6 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_MEDIA = 61207;
     private static final int REQUEST_DELETE = 61208;
     private static final int REQUEST_TRANSFER_DELETE = 61209;
-    private static final int REQUEST_EXTERNAL_ARCHIVE_MOVE = 61210;
-    private static final int REQUEST_DELETE_EXTERNAL_ARCHIVE = 61211;
 
     private enum Filter {
         PHOTO("图", FLAG_PHOTO),
@@ -189,9 +187,6 @@ public final class MainActivity extends Activity {
     private int moveProgressCompleted = 0;
     private int moveProgressTotal = 0;
     private long lastMoveProgressDispatch = 0L;
-    private final ArrayList<MediaItem> pendingExternalArchiveItems = new ArrayList<>();
-    private final ArrayList<Uri> pendingExternalArchiveDeleteUris = new ArrayList<>();
-    private boolean pendingExternalArchiveToArchive = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -298,18 +293,16 @@ public final class MainActivity extends Activity {
                     return true;
                 }
                 if (filter == Filter.VIDEO) {
-                    toggleArchiveMode();
+                    if (internalMode) toggleArchiveMode();
                     return true;
                 }
                 if (filter == Filter.RECORDING) {
-                    if (!selectionMode || selectedUris.isEmpty()) {
+                    if (!internalMode) {
+                        Toast.makeText(this, "外部媒体不提供归档功能", Toast.LENGTH_SHORT).show();
+                    } else if (!selectionMode || selectedUris.isEmpty()) {
                         Toast.makeText(this, "请先长按媒体进入多选", Toast.LENGTH_SHORT).show();
-                    } else if (internalMode) {
-                        moveSelectedInternalArchive();
-                    } else if (archiveMode) {
-                        restoreSelectedExternalArchive();
                     } else {
-                        archiveSelectedExternalMedia();
+                        moveSelectedInternalArchive();
                     }
                     return true;
                 }
@@ -394,7 +387,7 @@ public final class MainActivity extends Activity {
     }
 
     private void toggleArchiveMode() {
-        if (transferInProgress) return;
+        if (!internalMode || transferInProgress) return;
         archiveMode = !archiveMode;
         selectionMode = false;
         selectedUris.clear();
@@ -411,97 +404,7 @@ public final class MainActivity extends Activity {
     }
 
     private void loadArchiveMedia() {
-        if (internalMode) {
-            loadLocalMedia("internal_archive", true, true);
-        } else {
-            loadExternalArchiveMedia();
-        }
-    }
-
-    private String externalArchivePath(boolean video) {
-        return video ? "Movies/M61207 Archive/" : "Pictures/M61207 Archive/";
-    }
-
-    private boolean isExternalArchivePath(String path, boolean video) {
-        return externalArchivePath(video).equalsIgnoreCase(normalizeMediaPath(path, video));
-    }
-
-    private android.content.SharedPreferences externalArchivePreferences() {
-        return getSharedPreferences("external_archive_locations", MODE_PRIVATE);
-    }
-
-    private void loadExternalArchiveMedia() {
-        final boolean readImages = canReadImages();
-        final boolean readVideos = canReadVideos();
-        mediaExecutor.execute(() -> {
-            migrateLegacyExternalArchive();
-            ArrayList<MediaItem> loaded = new ArrayList<>();
-            if (readImages) queryImages(loaded, true);
-            if (readVideos) queryVideos(loaded, true);
-            runOnUiThread(() -> {
-                if (internalMode || !archiveMode) return;
-                allMedia.clear();
-                allMedia.addAll(loaded);
-                applyFiltersAndSort();
-            });
-        });
-    }
-
-    // Migrate archives created by older builds from app-private storage into shared media storage.
-    private void migrateLegacyExternalArchive() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
-        File directory = new File(getFilesDir(), "external_archive");
-        File[] files = directory.listFiles();
-        if (files == null) return;
-        ContentResolver resolver = getContentResolver();
-        for (File file : files) {
-            if (!file.isFile() || file.getName().endsWith(".meta") || file.length() <= 0) continue;
-            Properties metadata = readInternalMetadata(file);
-            String name = metadata.getProperty("displayName", extractOriginalName(file.getName()));
-            String extension = "";
-            int dot = name.lastIndexOf('.');
-            if (dot > 0) extension = name.substring(dot + 1).toLowerCase(Locale.ROOT);
-            String mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
-            if (mime == null || (!mime.startsWith("image/") && !mime.startsWith("video/"))) continue;
-            boolean video = mime.startsWith("video/");
-            Uri collection = video ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                    : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-            ContentValues values = new ContentValues();
-            values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
-            values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
-            values.put(MediaStore.MediaColumns.RELATIVE_PATH, externalArchivePath(video));
-            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
-            Uri inserted = null;
-            try {
-                inserted = resolver.insert(collection, values);
-                if (inserted == null) continue;
-                long copied = 0L;
-                try (InputStream input = new FileInputStream(file);
-                     OutputStream output = resolver.openOutputStream(inserted, "w")) {
-                    if (output == null) throw new IOException("Archive destination unavailable");
-                    byte[] buffer = new byte[64 * 1024];
-                    int read;
-                    while ((read = input.read(buffer)) != -1) {
-                        output.write(buffer, 0, read);
-                        copied += read;
-                    }
-                    output.flush();
-                }
-                if (copied != file.length()) throw new IOException("Incomplete archive migration");
-                ContentValues publish = new ContentValues();
-                publish.put(MediaStore.MediaColumns.IS_PENDING, 0);
-                if (resolver.update(inserted, publish, null, null) <= 0) {
-                    throw new IOException("Unable to publish migrated archive");
-                }
-                String originalPath = normalizeMediaPath(metadata.getProperty("relativePath"), video);
-                externalArchivePreferences().edit().putString(inserted.toString(), originalPath).apply();
-                deleteLocalMediaFile(file);
-            } catch (Exception ignored) {
-                if (inserted != null) {
-                    try { resolver.delete(inserted, null, null); } catch (Exception ignoredAgain) { }
-                }
-            }
-        }
+        if (internalMode) loadLocalMedia("internal_archive", true, true);
     }
 
     private void loadLocalMedia(String directoryName, boolean expectedInternalMode,
@@ -571,12 +474,7 @@ public final class MainActivity extends Activity {
     }
 
     private void updateModeIndicatorCells() {
-        int activeIndex;
-        if (internalMode) {
-            activeIndex = archiveMode ? 3 : 2;
-        } else {
-            activeIndex = archiveMode ? 1 : 0;
-        }
+        int activeIndex = internalMode ? (archiveMode ? 3 : 2) : 0;
         for (int i = 0; i < bottomCells.length; i++) {
             applyCellActiveIndicator(bottomCells[i], i == activeIndex);
         }
@@ -780,7 +678,7 @@ public final class MainActivity extends Activity {
             bottomCells[2].setText("已选" + selectedUris.size());
             bottomCells[3].setText("删除");
         } else {
-            bottomCells[0].setText((internalMode || archiveMode) ? "返" : "刷");
+            bottomCells[0].setText(internalMode ? "返" : "刷");
             bottomCells[1].setText(String.valueOf(columnCount));
             bottomCells[2].setText(String.valueOf(visibleMedia.size()));
             bottomCells[3].setText(sortBySize ? "大小" : "新旧");
@@ -840,10 +738,6 @@ public final class MainActivity extends Activity {
             deleteSelectedInternalMedia();
             return;
         }
-        if (archiveMode) {
-            deleteSelectedExternalArchiveMedia();
-            return;
-        }
         if (selectedUris.isEmpty()) {
             Toast.makeText(this, "请先选择媒体", Toast.LENGTH_SHORT).show(); return;
         }
@@ -861,40 +755,6 @@ public final class MainActivity extends Activity {
             }
             Toast.makeText(this, "已删除 " + deleted + " 项", Toast.LENGTH_SHORT).show();
             exitSelectionMode(); loadMedia();
-        }
-    }
-
-    private void deleteSelectedExternalArchiveMedia() {
-        ArrayList<Uri> uris = new ArrayList<>();
-        for (MediaItem item : allMedia) {
-            if (selectedUris.contains(item.uri) && item.internalFile == null) uris.add(item.uri);
-        }
-        if (uris.isEmpty()) {
-            Toast.makeText(this, "请先选择外部归档媒体", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                pendingExternalArchiveDeleteUris.clear();
-                pendingExternalArchiveDeleteUris.addAll(uris);
-                startMediaDeleteRequest(uris, REQUEST_DELETE_EXTERNAL_ARCHIVE);
-            } catch (Exception e) {
-                pendingExternalArchiveDeleteUris.clear();
-                Toast.makeText(this, "无法发起删除授权", Toast.LENGTH_SHORT).show();
-            }
-        } else {
-            int deleted = 0;
-            for (Uri uri : uris) {
-                try {
-                    if (getContentResolver().delete(uri, null, null) > 0) {
-                        deleted++;
-                        externalArchivePreferences().edit().remove(uri.toString()).apply();
-                    }
-                } catch (SecurityException ignored) { }
-            }
-            exitSelectionMode();
-            Toast.makeText(this, "已直接删除 " + deleted + " 项", Toast.LENGTH_SHORT).show();
-            loadArchiveMedia();
         }
     }
 
@@ -1204,158 +1064,6 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void archiveSelectedExternalMedia() {
-        if (internalMode || archiveMode || transferInProgress) return;
-        ArrayList<MediaItem> chosen = new ArrayList<>();
-        for (MediaItem item : allMedia) {
-            if (selectedUris.contains(item.uri) && item.internalFile == null) chosen.add(item);
-        }
-        if (chosen.isEmpty()) {
-            Toast.makeText(this, "请先选择外部媒体", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        startExternalArchiveMove(chosen, true);
-    }
-
-    private void restoreSelectedExternalArchive() {
-        if (internalMode || !archiveMode || transferInProgress) return;
-        ArrayList<MediaItem> chosen = new ArrayList<>();
-        for (MediaItem item : allMedia) {
-            if (selectedUris.contains(item.uri) && item.internalFile == null) chosen.add(item);
-        }
-        if (chosen.isEmpty()) {
-            Toast.makeText(this, "请先选择外部归档媒体", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        startExternalArchiveMove(chosen, false);
-    }
-
-    private void startExternalArchiveMove(ArrayList<MediaItem> chosen, boolean toArchive) {
-        pendingExternalArchiveItems.clear();
-        pendingExternalArchiveItems.addAll(chosen);
-        pendingExternalArchiveToArchive = toArchive;
-        if (toArchive) {
-            android.content.SharedPreferences.Editor editor = externalArchivePreferences().edit();
-            for (MediaItem item : chosen) {
-                editor.putString(item.uri.toString(),
-                        normalizeMediaPath(item.originalRelativePath, item.mimeType.startsWith("video/")));
-            }
-            editor.apply();
-        }
-        transferInProgress = true;
-        selectionMode = false;
-        selectedUris.clear();
-        startMoveProgress(chosen.size());
-        updateSelectionUi();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                ArrayList<Uri> uris = new ArrayList<>();
-                for (MediaItem item : chosen) uris.add(item.uri);
-                android.app.PendingIntent request = MediaStore.createWriteRequest(getContentResolver(), uris);
-                startIntentSenderForResult(request.getIntentSender(),
-                        REQUEST_EXTERNAL_ARCHIVE_MOVE, null, 0, 0, 0);
-                Toast.makeText(this,
-                        toArchive ? "请授权将媒体移动到手机共享存储的外部归档目录"
-                                : "请授权将媒体移回原共享存储目录",
-                        Toast.LENGTH_LONG).show();
-            } catch (Exception e) {
-                cancelExternalArchiveMove("无法发起外部归档授权");
-            }
-        } else {
-            performExternalArchiveMove();
-        }
-    }
-
-    private void performExternalArchiveMove() {
-        final ArrayList<MediaItem> items = new ArrayList<>(pendingExternalArchiveItems);
-        final boolean toArchive = pendingExternalArchiveToArchive;
-        mediaExecutor.execute(() -> {
-            int moved = 0;
-            int failed = 0;
-            int processed = 0;
-            android.content.IntentSender recoverableIntent = null;
-            for (MediaItem item : items) {
-                try {
-                    String targetPath = toArchive
-                            ? externalArchivePath(item.mimeType.startsWith("video/"))
-                            : normalizeMediaPath(item.originalRelativePath,
-                                    item.mimeType.startsWith("video/"));
-                    ContentValues values = new ContentValues();
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        values.put(MediaStore.MediaColumns.RELATIVE_PATH, targetPath);
-                    } else {
-                        File targetDirectory = new File(Environment.getExternalStorageDirectory(), targetPath);
-                        if (!targetDirectory.exists() && !targetDirectory.mkdirs()) {
-                            throw new IOException("Unable to create shared archive directory");
-                        }
-                        values.put(MediaStore.MediaColumns.DATA,
-                                new File(targetDirectory, item.displayName).getAbsolutePath());
-                    }
-                    if (getContentResolver().update(item.uri, values, null, null) > 0) {
-                        moved++;
-                        if (!toArchive) {
-                            externalArchivePreferences().edit().remove(item.uri.toString()).apply();
-                        }
-                    } else {
-                        failed++;
-                        if (toArchive) externalArchivePreferences().edit().remove(item.uri.toString()).apply();
-                    }
-                } catch (android.app.RecoverableSecurityException e) {
-                    recoverableIntent = e.getUserAction().getActionIntent().getIntentSender();
-                    break;
-                } catch (Exception e) {
-                    failed++;
-                    if (toArchive) externalArchivePreferences().edit().remove(item.uri.toString()).apply();
-                }
-                updateMoveProgress(++processed);
-            }
-            final int movedCount = moved;
-            final int failedCount = failed;
-            final android.content.IntentSender action = recoverableIntent;
-            runOnUiThread(() -> {
-                if (action != null) {
-                    try {
-                        startMoveProgress(items.size());
-                        startIntentSenderForResult(action, REQUEST_EXTERNAL_ARCHIVE_MOVE,
-                                null, 0, 0, 0);
-                        return;
-                    } catch (Exception ignored) { }
-                }
-                finishExternalArchiveMove(movedCount, failedCount);
-            });
-        });
-    }
-
-    private void cancelExternalArchiveMove(String message) {
-        // Keep any saved original paths: a batch may have partially moved before a
-        // recoverable permission prompt was cancelled. Unmoved media are filtered
-        // out of the archive view and a later move safely overwrites their entry.
-        pendingExternalArchiveItems.clear();
-        transferInProgress = false;
-        selectionMode = false;
-        selectedUris.clear();
-        finishMoveProgress();
-        updateSelectionUi();
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
-        if (archiveMode) loadArchiveMedia();
-        else loadMedia();
-    }
-
-    private void finishExternalArchiveMove(int movedCount, int failedCount) {
-        boolean toArchive = pendingExternalArchiveToArchive;
-        pendingExternalArchiveItems.clear();
-        transferInProgress = false;
-        selectionMode = false;
-        selectedUris.clear();
-        finishMoveProgress();
-        updateSelectionUi();
-        String message = (toArchive ? "已移入外部归档 " : "已移出外部归档 ") + movedCount + " 项";
-        if (failedCount > 0) message += "，失败 " + failedCount + " 项";
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
-        if (archiveMode) loadArchiveMedia();
-        else loadMedia();
-    }
-
     private void moveSelectedInternalArchive() {
         if (!internalMode || transferInProgress) return;
         ArrayList<MediaItem> chosen = new ArrayList<>();
@@ -1511,24 +1219,6 @@ public final class MainActivity extends Activity {
             } else {
                 Toast.makeText(this, "已取消删除", Toast.LENGTH_SHORT).show();
             }
-        } else if (requestCode == REQUEST_EXTERNAL_ARCHIVE_MOVE) {
-            if (resultCode == RESULT_OK) {
-                performExternalArchiveMove();
-            } else {
-                cancelExternalArchiveMove("未获得移动授权，媒体仍保留在原位置");
-            }
-        } else if (requestCode == REQUEST_DELETE_EXTERNAL_ARCHIVE) {
-            if (resultCode == RESULT_OK) {
-                for (Uri uri : pendingExternalArchiveDeleteUris) {
-                    externalArchivePreferences().edit().remove(uri.toString()).apply();
-                }
-                Toast.makeText(this, "外部归档媒体已删除", Toast.LENGTH_SHORT).show();
-            } else {
-                Toast.makeText(this, "已取消删除", Toast.LENGTH_SHORT).show();
-            }
-            pendingExternalArchiveDeleteUris.clear();
-            exitSelectionMode();
-            loadArchiveMedia();
         } else if (requestCode == REQUEST_TRANSFER_DELETE) {
             if (resultCode == RESULT_OK) {
                 Toast.makeText(this, "媒体已转移到 APP 内部空间", Toast.LENGTH_LONG).show();
@@ -1608,8 +1298,8 @@ public final class MainActivity extends Activity {
 
         mediaExecutor.execute(() -> {
             ArrayList<MediaItem> loaded = new ArrayList<>();
-            if (readImages) queryImages(loaded, false);
-            if (readVideos) queryVideos(loaded, false);
+            if (readImages) queryImages(loaded);
+            if (readVideos) queryVideos(loaded);
 
             runOnUiThread(() -> {
                 if (internalMode || archiveMode) return;
@@ -1620,18 +1310,18 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void queryImages(List<MediaItem> output, boolean archiveOnly) {
+    private void queryImages(List<MediaItem> output) {
         queryCollection(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                MediaStore.Images.Media._ID, false, archiveOnly, output);
+                MediaStore.Images.Media._ID, false, output);
     }
 
-    private void queryVideos(List<MediaItem> output, boolean archiveOnly) {
+    private void queryVideos(List<MediaItem> output) {
         queryCollection(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                MediaStore.Video.Media._ID, true, archiveOnly, output);
+                MediaStore.Video.Media._ID, true, output);
     }
 
     private void queryCollection(Uri collection, String idColumn, boolean isVideo,
-                                 boolean archiveOnly, List<MediaItem> output) {
+                                 List<MediaItem> output) {
         ArrayList<String> projection = new ArrayList<>();
         projection.add(idColumn);
         projection.add(MediaStore.MediaColumns.DISPLAY_NAME);
@@ -1667,9 +1357,6 @@ public final class MainActivity extends Activity {
                 long date = dateIndex >= 0 ? cursor.getLong(dateIndex) : 0L;
                 long size = sizeIndex >= 0 ? cursor.getLong(sizeIndex) : 0L;
 
-                boolean inExternalArchive = isExternalArchivePath(path, isVideo);
-                if (archiveOnly != inExternalArchive) continue;
-
                 String combined = (name + " " + path).toLowerCase(Locale.ROOT);
                 int flags;
                 if (isVideo) {
@@ -1680,12 +1367,8 @@ public final class MainActivity extends Activity {
 
                 Uri itemUri = ContentUris.withAppendedId(collection, id);
                 String originalRelativePath = normalizeMediaPath(path, isVideo);
-                if (archiveOnly) {
-                    originalRelativePath = externalArchivePreferences().getString(
-                            itemUri.toString(), defaultMediaPath(isVideo));
-                }
                 output.add(new MediaItem(itemUri, mime, name, id, date, size, flags,
-                        null, name, normalizeMediaPath(originalRelativePath, isVideo)));
+                        null, name, originalRelativePath));
             }
         } catch (SecurityException ignored) {
             // Media permissions can change while the query is running.
