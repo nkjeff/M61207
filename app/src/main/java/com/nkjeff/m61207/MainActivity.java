@@ -297,12 +297,12 @@ public final class MainActivity extends Activity {
                     return true;
                 }
                 if (filter == Filter.RECORDING) {
-                    if (!internalMode) {
-                        Toast.makeText(this, "外部媒体不提供归档功能", Toast.LENGTH_SHORT).show();
-                    } else if (!selectionMode || selectedUris.isEmpty()) {
-                        Toast.makeText(this, "请先长按媒体进入多选", Toast.LENGTH_SHORT).show();
-                    } else {
-                        moveSelectedInternalArchive();
+                    if (internalMode) {
+                        if (!selectionMode || selectedUris.isEmpty()) {
+                            Toast.makeText(this, "请先长按媒体进入多选", Toast.LENGTH_SHORT).show();
+                        } else {
+                            moveSelectedInternalArchive();
+                        }
                     }
                     return true;
                 }
