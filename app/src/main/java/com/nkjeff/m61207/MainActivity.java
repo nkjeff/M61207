@@ -12,6 +12,7 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
@@ -185,6 +186,10 @@ public final class MainActivity extends Activity {
     private boolean internalMode = false;
     private boolean archiveMode = false;
     private boolean transferInProgress = false;
+    private boolean moveProgressActive = false;
+    private int moveProgressCompleted = 0;
+    private int moveProgressTotal = 0;
+    private long lastMoveProgressDispatch = 0L;
     private final ArrayList<MediaItem> pendingExternalArchiveItems = new ArrayList<>();
     private final ArrayList<Uri> pendingExternalArchiveDeleteUris = new ArrayList<>();
     private boolean pendingExternalArchiveToArchive = false;
@@ -759,8 +764,39 @@ public final class MainActivity extends Activity {
             bottomCells[2].setText(useOr ? "或" : "和");
             bottomCells[3].setText(sortBySize ? "大到小" : "新到旧");
         }
+        if (moveProgressActive) {
+            bottomCells[2].setText(moveProgressCompleted + "/" + moveProgressTotal);
+        }
         updateModeIndicatorCells();
         if (mediaAdapter != null) mediaAdapter.notifyDataSetChanged();
+    }
+
+    private void startMoveProgress(int total) {
+        moveProgressActive = true;
+        moveProgressCompleted = 0;
+        moveProgressTotal = Math.max(1, total);
+        lastMoveProgressDispatch = 0L;
+        updateSelectionUi();
+    }
+
+    private void updateMoveProgress(int completed) {
+        final int current = Math.max(0, Math.min(completed, moveProgressTotal));
+        long now = android.os.SystemClock.uptimeMillis();
+        if (current < moveProgressTotal && current > 1
+                && now - lastMoveProgressDispatch < 120L) return;
+        lastMoveProgressDispatch = now;
+        runOnUiThread(() -> {
+            if (!moveProgressActive || bottomCells[2] == null) return;
+            moveProgressCompleted = current;
+            bottomCells[2].setText(current + "/" + moveProgressTotal);
+        });
+    }
+
+    private void finishMoveProgress() {
+        moveProgressActive = false;
+        moveProgressCompleted = 0;
+        moveProgressTotal = 0;
+        lastMoveProgressDispatch = 0L;
     }
 
     private void deleteSelectedMedia() {
@@ -900,13 +936,16 @@ public final class MainActivity extends Activity {
         }
 
         transferInProgress = true;
+        startMoveProgress(chosen.size());
         Toast.makeText(this, "正在撤销转移，恢复到系统媒体库…", Toast.LENGTH_SHORT).show();
         mediaExecutor.execute(() -> {
             int restored = 0;
             int failed = 0;
+            int processed = 0;
             for (MediaItem item : chosen) {
                 if (restoreInternalItem(item)) restored++;
                 else failed++;
+                updateMoveProgress(++processed);
             }
             final int restoredCount = restored;
             final int failedCount = failed;
@@ -914,6 +953,8 @@ public final class MainActivity extends Activity {
                 transferInProgress = false;
                 selectionMode = false;
                 selectedUris.clear();
+                finishMoveProgress();
+                updateSelectionUi();
                 loadInternalMedia();
                 String message = "已恢复 " + restoredCount + " 项到系统媒体库";
                 if (failedCount > 0) message += "，失败 " + failedCount + " 项仍保留在内部空间";
@@ -1172,6 +1213,7 @@ public final class MainActivity extends Activity {
         transferInProgress = true;
         selectionMode = false;
         selectedUris.clear();
+        startMoveProgress(chosen.size());
         updateSelectionUi();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
@@ -1198,6 +1240,7 @@ public final class MainActivity extends Activity {
         mediaExecutor.execute(() -> {
             int moved = 0;
             int failed = 0;
+            int processed = 0;
             android.content.IntentSender recoverableIntent = null;
             for (MediaItem item : items) {
                 try {
@@ -1232,6 +1275,7 @@ public final class MainActivity extends Activity {
                     failed++;
                     if (toArchive) externalArchivePreferences().edit().remove(item.uri.toString()).apply();
                 }
+                updateMoveProgress(++processed);
             }
             final int movedCount = moved;
             final int failedCount = failed;
@@ -1239,6 +1283,7 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (action != null) {
                     try {
+                        startMoveProgress(items.size());
                         startIntentSenderForResult(action, REQUEST_EXTERNAL_ARCHIVE_MOVE,
                                 null, 0, 0, 0);
                         return;
@@ -1257,6 +1302,7 @@ public final class MainActivity extends Activity {
         transferInProgress = false;
         selectionMode = false;
         selectedUris.clear();
+        finishMoveProgress();
         updateSelectionUi();
         Toast.makeText(this, message, Toast.LENGTH_LONG).show();
         if (archiveMode) loadArchiveMedia();
@@ -1269,6 +1315,7 @@ public final class MainActivity extends Activity {
         transferInProgress = false;
         selectionMode = false;
         selectedUris.clear();
+        finishMoveProgress();
         updateSelectionUi();
         String message = (toArchive ? "已移入外部归档 " : "已移出外部归档 ") + movedCount + " 项";
         if (failedCount > 0) message += "，失败 " + failedCount + " 项";
@@ -1291,18 +1338,23 @@ public final class MainActivity extends Activity {
         File destinationDirectory = new File(getFilesDir(),
                 movingIntoArchive ? "internal_archive" : "private_media");
         transferInProgress = true;
+        startMoveProgress(chosen.size());
         Toast.makeText(this, movingIntoArchive ? "正在移入内部归档…" : "正在移出内部归档…",
                 Toast.LENGTH_SHORT).show();
         mediaExecutor.execute(() -> {
             int moved = 0;
+            int processed = 0;
             for (MediaItem item : chosen) {
                 if (moveLocalMediaFile(item.internalFile, destinationDirectory)) moved++;
+                updateMoveProgress(++processed);
             }
             final int movedCount = moved;
             runOnUiThread(() -> {
                 transferInProgress = false;
                 selectionMode = false;
                 selectedUris.clear();
+                finishMoveProgress();
+                updateSelectionUi();
                 if (archiveMode) loadArchiveMedia();
                 else loadInternalMedia();
                 Toast.makeText(this,
@@ -1326,6 +1378,7 @@ public final class MainActivity extends Activity {
         }
 
         transferInProgress = true;
+        startMoveProgress(chosen.size());
         Toast.makeText(this, "正在转移到 APP 内部空间…", Toast.LENGTH_SHORT).show();
         mediaExecutor.execute(() -> {
             ArrayList<Uri> copiedSources = new ArrayList<>();
@@ -1333,7 +1386,9 @@ public final class MainActivity extends Activity {
             File directory = new File(getFilesDir(), "private_media");
             if (!directory.exists() && !directory.mkdirs()) {
                 failed = chosen.size();
+                updateMoveProgress(chosen.size());
             } else {
+                int processed = 0;
                 for (MediaItem item : chosen) {
                     String safeName = item.displayName == null ? "media" : item.displayName;
                     safeName = safeName.replace('/', '_').replace('\\', '_').trim();
@@ -1367,6 +1422,7 @@ public final class MainActivity extends Activity {
                         if (destination.exists()) destination.delete();
                         failed++;
                     }
+                    updateMoveProgress(++processed);
                 }
             }
             final int failureCount = failed;
@@ -1376,6 +1432,7 @@ public final class MainActivity extends Activity {
 
     private void finishTransferToInternal(ArrayList<Uri> copiedSources, int failedCount) {
         transferInProgress = false;
+        finishMoveProgress();
         if (copiedSources.isEmpty()) {
             Toast.makeText(this, "转移失败，原媒体未删除", Toast.LENGTH_LONG).show();
             updateSelectionUi();
@@ -1703,12 +1760,16 @@ public final class MainActivity extends Activity {
     private final class MediaTile extends FrameLayout {
         final ImageView thumbnail;
         final TextView fileSize;
+        final GradientDrawable selectionOutline;
         String boundKey;
 
         MediaTile() {
             super(MainActivity.this);
             setBackgroundColor(BLACK);
             setClipToPadding(true);
+            selectionOutline = new GradientDrawable();
+            selectionOutline.setColor(Color.TRANSPARENT);
+            selectionOutline.setStroke(Math.max(1, dp(1)), WHITE);
 
             thumbnail = new ImageView(MainActivity.this);
             thumbnail.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -1807,8 +1868,9 @@ public final class MainActivity extends Activity {
             tile.boundKey = key;
             tile.setTag(key);
             boolean selected = selectionMode && selectedUris.contains(item.uri);
-            tile.thumbnail.setImageAlpha(selected ? 105 : 255);
-            tile.setBackgroundColor(selected ? 0x66FFFFFF : BLACK);
+            tile.thumbnail.setImageAlpha(255);
+            tile.setBackgroundColor(BLACK);
+            tile.setForeground(selected ? tile.selectionOutline : null);
             tile.thumbnail.setImageDrawable(null);
 
             boolean isVideo = item.mimeType != null && item.mimeType.startsWith("video/");
