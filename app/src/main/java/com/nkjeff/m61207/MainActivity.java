@@ -294,6 +294,7 @@ public final class MainActivity extends Activity {
                 }
                 if (filter == Filter.VIDEO) {
                     if (internalMode) toggleArchiveMode();
+                    else enterInternalArchive();
                     return true;
                 }
                 if (filter == Filter.RECORDING) {
@@ -376,6 +377,18 @@ public final class MainActivity extends Activity {
         updateFilterCells();
         updateSelectionUi();
         loadInternalMedia();
+    }
+
+    private void enterInternalArchive() {
+        if (internalMode || transferInProgress) return;
+        internalMode = true;
+        archiveMode = true;
+        selectionMode = false;
+        selectedUris.clear();
+        activeFilters.clear();
+        updateFilterCells();
+        updateSelectionUi();
+        loadArchiveMedia();
     }
 
     private void leaveInternalMedia() {
