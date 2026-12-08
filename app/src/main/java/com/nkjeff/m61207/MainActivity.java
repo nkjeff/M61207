@@ -588,15 +588,15 @@ public final class MainActivity extends Activity {
     }
 
     private void applyCellActiveIndicator(TextView cell, boolean active) {
-        cell.setBackgroundColor(0x99000000);
         cell.setTextColor(WHITE);
+        cell.setForeground(null);
         if (active) {
-            GradientDrawable outline = new GradientDrawable();
-            outline.setColor(Color.TRANSPARENT);
-            outline.setStroke(Math.max(1, dp(1)), WHITE);
-            cell.setForeground(outline);
+            GradientDrawable background = new GradientDrawable();
+            background.setColor(0x99000000);
+            background.setStroke(Math.max(1, dp(2)), WHITE);
+            cell.setBackground(background);
         } else {
-            cell.setForeground(null);
+            cell.setBackgroundColor(0x99000000);
         }
     }
 
