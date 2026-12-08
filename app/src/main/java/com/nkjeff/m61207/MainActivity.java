@@ -54,11 +54,8 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.Properties;
 import java.util.UUID;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 
 public final class MainActivity extends Activity {
     static {
@@ -132,7 +129,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService mediaExecutor = Executors.newFixedThreadPool(2);
     // Keep every visible thumbnail request queued. DiscardOldestPolicy silently drops
     // requests when private-file decoding is slower, leaving permanent black grid cells.
-    private final ExecutorService thumbnailExecutor = Executors.newFixedThreadPool(2);
+    private final ExecutorService thumbnailExecutor = Executors.newFixedThreadPool(4);
     private final Set<String> thumbnailRequests =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final LruCache<String, Bitmap> thumbnailCache = new LruCache<String, Bitmap>(
@@ -1653,32 +1650,30 @@ public final class MainActivity extends Activity {
     private Bitmap loadThumbnail(MediaItem item, int width, int height) {
         boolean isVideo = item.mimeType != null && item.mimeType.startsWith("video/");
 
-        // Android 10+ uses the same platform thumbnail pipeline for MediaStore URIs
-        // and the app's private FileProvider URIs.
+        // Private files are already directly accessible: avoid routing them through
+        // FileProvider/ContentResolver's typed-thumbnail path, which adds overhead.
+        if (item.internalFile != null) {
+            if (isVideo) return decodeInternalVideoThumbnail(item.internalFile, width, height);
+            return decodeInternalImageThumbnail(item.internalFile, width, height);
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
                 return getContentResolver().loadThumbnail(item.uri,
                         new Size(width, height), null);
             } catch (Exception ignored) {
-                // Fall through to the same URI-based decoder for either media source.
+                // Fall through to the MediaStore-compatible decoder.
             }
-        } else if (isVideo && item.internalFile == null) {
+        } else {
             try {
-                Bitmap thumbnail = MediaStore.Video.Thumbnails.getThumbnail(
-                        getContentResolver(), item.id,
-                        MediaStore.Video.Thumbnails.MINI_KIND, null);
+                Bitmap thumbnail = isVideo
+                        ? MediaStore.Video.Thumbnails.getThumbnail(getContentResolver(),
+                                item.id, MediaStore.Video.Thumbnails.MINI_KIND, null)
+                        : MediaStore.Images.Thumbnails.getThumbnail(getContentResolver(),
+                                item.id, MediaStore.Images.Thumbnails.MINI_KIND, null);
                 if (thumbnail != null) return thumbnail;
             } catch (Exception ignored) {
-                // Fall through to the shared video-frame decoder.
-            }
-        } else if (!isVideo && item.internalFile == null) {
-            try {
-                Bitmap thumbnail = MediaStore.Images.Thumbnails.getThumbnail(
-                        getContentResolver(), item.id,
-                        MediaStore.Images.Thumbnails.MINI_KIND, null);
-                if (thumbnail != null) return thumbnail;
-            } catch (Exception ignored) {
-                // Fall through to the shared image decoder.
+                // Fall through to the shared decoder.
             }
         }
 
@@ -1687,10 +1682,10 @@ public final class MainActivity extends Activity {
             try {
                 retriever.setDataSource(this, item.uri);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    return retriever.getScaledFrameAtTime(1_000_000L,
+                    return retriever.getScaledFrameAtTime(0L,
                             MediaMetadataRetriever.OPTION_CLOSEST_SYNC, width, height);
                 }
-                return retriever.getFrameAtTime(1_000_000L,
+                return retriever.getFrameAtTime(0L,
                         MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
             } catch (Exception ignored) {
                 return null;
@@ -1702,12 +1697,50 @@ public final class MainActivity extends Activity {
         return decodeFallback(item, width, height);
     }
 
+    private Bitmap decodeInternalVideoThumbnail(File file, int width, int height) {
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(file.getAbsolutePath());
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                Bitmap frame = retriever.getScaledFrameAtTime(0L,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC, width, height);
+                if (frame != null) return frame;
+            }
+            Bitmap frame = retriever.getFrameAtTime(0L,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (frame != null) return frame;
+            return retriever.getFrameAtTime(-1L,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            try { retriever.release(); } catch (Exception ignored) { }
+        }
+    }
+
+    private Bitmap decodeInternalImageThumbnail(File file, int width, int height) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+
+        int sample = 1;
+        while (bounds.outWidth / sample > width * 2
+                || bounds.outHeight / sample > height * 2) {
+            sample *= 2;
+        }
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = sample;
+        return BitmapFactory.decodeFile(file.getAbsolutePath(), options);
+    }
+
     private Bitmap decodeFallback(MediaItem item, int width, int height) {
         try (InputStream stream = getContentResolver().openInputStream(item.uri)) {
             if (stream == null) return null;
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
             BitmapFactory.decodeStream(stream, null, bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
             int sample = 1;
             while (bounds.outWidth / sample > width * 2
                     || bounds.outHeight / sample > height * 2) {
@@ -1723,7 +1756,6 @@ public final class MainActivity extends Activity {
             return null;
         }
     }
-
 
     private void shareLatestCrashReport() {
         File report = new File(new File(getFilesDir(), "crash_reports"), "latest-crash.txt");
