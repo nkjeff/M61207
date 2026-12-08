@@ -78,10 +78,10 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_DELETE_EXTERNAL_ARCHIVE = 61211;
 
     private enum Filter {
-        PHOTO("照片", FLAG_PHOTO),
-        SCREENSHOT("截屏", FLAG_SCREENSHOT),
-        VIDEO("视频", FLAG_VIDEO),
-        RECORDING("录屏", FLAG_RECORDING);
+        PHOTO("图", FLAG_PHOTO),
+        SCREENSHOT("截", FLAG_SCREENSHOT),
+        VIDEO("视", FLAG_VIDEO),
+        RECORDING("录", FLAG_RECORDING);
 
         final String label;
         final int flag;
@@ -180,7 +180,6 @@ public final class MainActivity extends Activity {
     private final TextView[] bottomCells = new TextView[4];
 
     private int columnCount = 5;
-    private boolean useOr = true;
     private boolean sortBySize = false;
     private boolean selectionMode = false;
     private boolean internalMode = false;
@@ -324,14 +323,14 @@ public final class MainActivity extends Activity {
         bottomRow = new LinearLayout(this);
         bottomRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        bottomCells[0] = createCell("刷新");
+        bottomCells[0] = createCell("刷");
         bottomCells[0].setOnClickListener(v -> {
             if (selectionMode) exitSelectionMode();
             else if (archiveMode) toggleArchiveMode();
             else if (internalMode) leaveInternalMedia();
             else requestMissingPermissionsOrLoad();
         });
-        bottomCells[1] = createCell("5列");
+        bottomCells[1] = createCell("5");
         bottomCells[1].setOnClickListener(v -> {
             if (selectionMode) {
                 if (selectedUris.size() == visibleMedia.size()) selectedUris.clear();
@@ -340,21 +339,17 @@ public final class MainActivity extends Activity {
             }
             columnCount = columnCount == 5 ? 10 : 5;
             mediaGrid.setNumColumns(columnCount);
-            bottomCells[1].setText(columnCount + "列");
+            bottomCells[1].setText(String.valueOf(columnCount));
             mediaAdapter.notifyDataSetChanged();
         });
-        bottomCells[2] = createCell("或");
-        bottomCells[2].setOnClickListener(v -> {
-            if (selectionMode) return;
-            useOr = !useOr;
-            bottomCells[2].setText(useOr ? "或" : "和");
-            applyFiltersAndSort();
-        });
-        bottomCells[3] = createCell("新到旧");
+        bottomCells[2] = createCell("0");
+        bottomCells[2].setClickable(false);
+        bottomCells[2].setFocusable(false);
+        bottomCells[3] = createCell("新旧");
         bottomCells[3].setOnClickListener(v -> {
             if (selectionMode) { deleteSelectedMedia(); return; }
             sortBySize = !sortBySize;
-            bottomCells[3].setText(sortBySize ? "大到小" : "新到旧");
+            bottomCells[3].setText(sortBySize ? "大小" : "新旧");
             applyFiltersAndSort();
         });
 
@@ -593,7 +588,7 @@ public final class MainActivity extends Activity {
         if (active) {
             GradientDrawable background = new GradientDrawable();
             background.setColor(0x99000000);
-            background.setStroke(Math.max(1, dp(2)), WHITE);
+            background.setStroke(Math.max(1, dp(1)), WHITE);
             cell.setBackground(background);
         } else {
             cell.setBackgroundColor(0x99000000);
@@ -780,15 +775,15 @@ public final class MainActivity extends Activity {
 
     private void updateSelectionUi() {
         if (selectionMode) {
-            bottomCells[0].setText("退出");
+            bottomCells[0].setText("退");
             bottomCells[1].setText("全选");
             bottomCells[2].setText("已选" + selectedUris.size());
             bottomCells[3].setText("删除");
         } else {
-            bottomCells[0].setText((internalMode || archiveMode) ? "返回" : "刷新");
-            bottomCells[1].setText(columnCount + "列");
-            bottomCells[2].setText(useOr ? "或" : "和");
-            bottomCells[3].setText(sortBySize ? "大到小" : "新到旧");
+            bottomCells[0].setText((internalMode || archiveMode) ? "返" : "刷");
+            bottomCells[1].setText(String.valueOf(columnCount));
+            bottomCells[2].setText(String.valueOf(visibleMedia.size()));
+            bottomCells[3].setText(sortBySize ? "大小" : "新旧");
         }
         if (moveProgressActive) {
             bottomCells[2].setText(moveProgressCompleted + "/" + moveProgressTotal);
@@ -1729,10 +1724,8 @@ public final class MainActivity extends Activity {
             boolean matches;
             if (selectedMask == 0) {
                 matches = true;
-            } else if (useOr) {
-                matches = (item.flags & selectedMask) != 0;
             } else {
-                matches = (item.flags & selectedMask) == selectedMask;
+                matches = (item.flags & selectedMask) != 0;
             }
             if (matches) visibleMedia.add(item);
         }
@@ -1745,6 +1738,9 @@ public final class MainActivity extends Activity {
         }
         Collections.sort(visibleMedia, comparator);
         if (mediaAdapter != null) mediaAdapter.notifyDataSetChanged();
+        if (bottomCells[2] != null && !selectionMode && !moveProgressActive) {
+            bottomCells[2].setText(String.valueOf(visibleMedia.size()));
+        }
     }
 
     private void openMedia(MediaItem item) {
