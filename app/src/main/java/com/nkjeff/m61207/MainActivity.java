@@ -571,9 +571,7 @@ public final class MainActivity extends Activity {
     private void updateFilterCells() {
         Filter[] filters = Filter.values();
         for (int i = 0; i < filters.length; i++) {
-            boolean selected = activeFilters.contains(filters[i]);
-            filterCells[i].setBackgroundColor(selected ? 0xCCFFFFFF : 0x99000000);
-            filterCells[i].setTextColor(selected ? BLACK : WHITE);
+            applyCellActiveIndicator(filterCells[i], activeFilters.contains(filters[i]));
         }
     }
 
@@ -585,9 +583,20 @@ public final class MainActivity extends Activity {
             activeIndex = archiveMode ? 1 : 0;
         }
         for (int i = 0; i < bottomCells.length; i++) {
-            boolean active = i == activeIndex;
-            bottomCells[i].setBackgroundColor(active ? 0xCCFFFFFF : 0x99000000);
-            bottomCells[i].setTextColor(active ? BLACK : WHITE);
+            applyCellActiveIndicator(bottomCells[i], i == activeIndex);
+        }
+    }
+
+    private void applyCellActiveIndicator(TextView cell, boolean active) {
+        cell.setBackgroundColor(0x99000000);
+        cell.setTextColor(WHITE);
+        if (active) {
+            GradientDrawable outline = new GradientDrawable();
+            outline.setColor(Color.TRANSPARENT);
+            outline.setStroke(Math.max(1, dp(1)), WHITE);
+            cell.setForeground(outline);
+        } else {
+            cell.setForeground(null);
         }
     }
 
