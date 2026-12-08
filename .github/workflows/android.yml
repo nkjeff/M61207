@@ -46,6 +46,7 @@ jobs:
           gradle-version: '8.9'
 
       - name: Prepare fixed release signing key
+        # Verify the persistent key on every release build.
         shell: bash
         env:
           M61207_KEYSTORE_BASE64: ${{ secrets.M61207_KEYSTORE_BASE64 }}
