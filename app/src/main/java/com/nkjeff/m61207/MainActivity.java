@@ -682,8 +682,9 @@ public final class MainActivity extends Activity {
 
         boolean selected = selectedUris.contains(item.uri);
         MediaTile tile = (MediaTile) child;
-        tile.thumbnail.setImageAlpha(selected ? 105 : 255);
-        tile.setBackgroundColor(selected ? 0x66FFFFFF : BLACK);
+        tile.thumbnail.setImageAlpha(255);
+        tile.setBackgroundColor(BLACK);
+        tile.setForeground(selected ? tile.selectionOutline : null);
     }
 
     private void finishSwipeSelection() {
