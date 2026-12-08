@@ -1634,44 +1634,55 @@ public final class MainActivity extends Activity {
     }
 
     private Bitmap loadThumbnail(MediaItem item, int width, int height) {
-        if (item.internalFile != null) {
-            if (item.mimeType.startsWith("video/")) {
-                MediaMetadataRetriever retriever = new MediaMetadataRetriever();
-                try {
-                    retriever.setDataSource(item.internalFile.getAbsolutePath());
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                        return retriever.getScaledFrameAtTime(1_000_000L,
-                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC, width, height);
-                    }
-                    return retriever.getFrameAtTime(1_000_000L,
-                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-                } catch (Exception ignored) {
-                    return null;
-                } finally {
-                    try { retriever.release(); } catch (Exception ignored) { }
-                }
-            }
-            return decodeFallback(item, width, height);
-        }
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        boolean isVideo = item.mimeType != null && item.mimeType.startsWith("video/");
+
+        // Android 10+ uses the same platform thumbnail pipeline for MediaStore URIs
+        // and the app's private FileProvider URIs.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
                 return getContentResolver().loadThumbnail(item.uri,
                         new Size(width, height), null);
+            } catch (Exception ignored) {
+                // Fall through to the same URI-based decoder for either media source.
             }
-            if (item.mimeType.startsWith("video/")) {
-                return MediaStore.Video.Thumbnails.getThumbnail(
+        } else if (isVideo && item.internalFile == null) {
+            try {
+                Bitmap thumbnail = MediaStore.Video.Thumbnails.getThumbnail(
                         getContentResolver(), item.id,
                         MediaStore.Video.Thumbnails.MINI_KIND, null);
+                if (thumbnail != null) return thumbnail;
+            } catch (Exception ignored) {
+                // Fall through to the shared video-frame decoder.
             }
-            return MediaStore.Images.Thumbnails.getThumbnail(
-                    getContentResolver(), item.id,
-                    MediaStore.Images.Thumbnails.MINI_KIND, null);
-        } catch (Exception ignored) {
-            // Never run the generic bitmap decoder against a video file. Large videos can
-            // be hundreds of gigabytes; a failed thumbnail request should fail closed.
-            if (item.mimeType != null && item.mimeType.startsWith("video/")) return null;
-            return decodeFallback(item, width, height);
+        } else if (!isVideo && item.internalFile == null) {
+            try {
+                Bitmap thumbnail = MediaStore.Images.Thumbnails.getThumbnail(
+                        getContentResolver(), item.id,
+                        MediaStore.Images.Thumbnails.MINI_KIND, null);
+                if (thumbnail != null) return thumbnail;
+            } catch (Exception ignored) {
+                // Fall through to the shared image decoder.
+            }
         }
+
+        if (isVideo) {
+            MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+            try {
+                retriever.setDataSource(this, item.uri);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    return retriever.getScaledFrameAtTime(1_000_000L,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC, width, height);
+                }
+                return retriever.getFrameAtTime(1_000_000L,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            } catch (Exception ignored) {
+                return null;
+            } finally {
+                try { retriever.release(); } catch (Exception ignored) { }
+            }
+        }
+
+        return decodeFallback(item, width, height);
     }
 
     private Bitmap decodeFallback(MediaItem item, int width, int height) {
