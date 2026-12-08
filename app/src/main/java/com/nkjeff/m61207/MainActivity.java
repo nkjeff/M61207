@@ -19,6 +19,7 @@ import android.os.Environment;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.util.Size;
+import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -50,8 +51,11 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 public final class MainActivity extends Activity {
     static {
@@ -125,6 +129,18 @@ public final class MainActivity extends Activity {
 
     private final EnumSet<Filter> activeFilters = EnumSet.noneOf(Filter.class);
     private final ExecutorService mediaExecutor = Executors.newFixedThreadPool(2);
+    // Thumbnail work is isolated from MediaStore scans and kept in a bounded queue.
+    // This prevents fast scrolling through large libraries from building an unbounded backlog.
+    private final ThreadPoolExecutor thumbnailExecutor = new ThreadPoolExecutor(
+            2, 2, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(48),
+            new ThreadPoolExecutor.DiscardOldestPolicy());
+    private final LruCache<String, Bitmap> thumbnailCache = new LruCache<String, Bitmap>(
+            (int) Math.max(4L * 1024L * 1024L, Runtime.getRuntime().maxMemory() / 12L)) {
+        @Override
+        protected int sizeOf(String key, Bitmap bitmap) {
+            return bitmap.getByteCount();
+        }
+    };
     private final List<MediaItem> allMedia = new ArrayList<>();
     private final List<MediaItem> visibleMedia = new ArrayList<>();
     private final Set<Uri> selectedUris = new HashSet<>();
@@ -1606,17 +1622,23 @@ public final class MainActivity extends Activity {
 
             int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / columnCount);
             int height = Math.max(1, Math.round(width * 16f / 9f));
-            final MediaTile targetTile = tile;
-            mediaExecutor.execute(() -> {
-                Bitmap bitmap = loadThumbnail(item, width, height);
-                if (bitmap != null) {
-                    runOnUiThread(() -> {
-                        if (key.equals(targetTile.boundKey)) {
-                            targetTile.thumbnail.setImageBitmap(bitmap);
-                        }
-                    });
-                }
-            });
+            Bitmap cachedThumbnail = thumbnailCache.get(key);
+            if (cachedThumbnail != null) {
+                tile.thumbnail.setImageBitmap(cachedThumbnail);
+            } else {
+                final MediaTile targetTile = tile;
+                thumbnailExecutor.execute(() -> {
+                    Bitmap bitmap = loadThumbnail(item, width, height);
+                    if (bitmap != null) {
+                        thumbnailCache.put(key, bitmap);
+                        runOnUiThread(() -> {
+                            if (key.equals(targetTile.boundKey)) {
+                                targetTile.thumbnail.setImageBitmap(bitmap);
+                            }
+                        });
+                    }
+                });
+            }
             return tile;
         }
     }
@@ -1655,15 +1677,10 @@ public final class MainActivity extends Activity {
                     getContentResolver(), item.id,
                     MediaStore.Images.Thumbnails.MINI_KIND, null);
         } catch (Exception ignored) {
-            try (InputStream input = getContentResolver().openInputStream(item.uri)) {
-                if (input == null) return null;
-                BitmapFactory.Options options = new BitmapFactory.Options();
-                options.inJustDecodeBounds = true;
-                // A second stream is used for bounds and sampled decoding.
-                return decodeFallback(item, width, height);
-            } catch (Exception ignoredAgain) {
-                return null;
-            }
+            // Never run the generic bitmap decoder against a video file. Large videos can
+            // be hundreds of gigabytes; a failed thumbnail request should fail closed.
+            if (item.mimeType != null && item.mimeType.startsWith("video/")) return null;
+            return decodeFallback(item, width, height);
         }
     }
 
@@ -1709,6 +1726,8 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         mediaExecutor.shutdownNow();
+        thumbnailExecutor.shutdownNow();
+        thumbnailCache.evictAll();
         super.onDestroy();
     }
 }
