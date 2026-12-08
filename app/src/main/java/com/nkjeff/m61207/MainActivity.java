@@ -335,6 +335,10 @@ public final class MainActivity extends Activity {
             bottomCells[1].setText(String.valueOf(columnCount));
             mediaAdapter.notifyDataSetChanged();
         });
+        bottomCells[1].setOnLongClickListener(v -> {
+            shareLatestCrashReport();
+            return true;
+        });
         bottomCells[2] = createCell("0");
         bottomCells[2].setClickable(false);
         bottomCells[2].setFocusable(false);
@@ -1689,6 +1693,31 @@ public final class MainActivity extends Activity {
             }
         } catch (Exception ignored) {
             return null;
+        }
+    }
+
+
+    private void shareLatestCrashReport() {
+        File report = new File(new File(getFilesDir(), "crash_reports"), "latest-crash.txt");
+        if (!report.isFile() || report.length() <= 0L) {
+            Toast.makeText(this, "暂无崩溃日志", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            Uri reportUri = FileProvider.getUriForFile(
+                    this, getPackageName() + ".provider", report);
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType("text/plain");
+            share.putExtra(Intent.EXTRA_SUBJECT, "M61207 崩溃日志");
+            share.putExtra(Intent.EXTRA_STREAM, reportUri);
+            share.setClipData(ClipData.newRawUri("M61207-crash-log", reportUri));
+            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(share, "导出崩溃日志");
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(chooser);
+        } catch (Exception error) {
+            Toast.makeText(this, "导出崩溃日志失败：" + error.getClass().getSimpleName(),
+                    Toast.LENGTH_LONG).show();
         }
     }
 
