@@ -686,14 +686,30 @@ public final class MainActivity extends Activity {
 
     private void refreshSwipeSelectionTile(int position, MediaItem item) {
         int childIndex = position - mediaGrid.getFirstVisiblePosition();
+        if (childIndex < 0 || childIndex >= mediaGrid.getChildCount()) return;
         View child = mediaGrid.getChildAt(childIndex);
         if (!(child instanceof MediaTile)) return;
+        updateTileSelectionOutline((MediaTile) child, item);
+    }
 
-        boolean selected = selectedUris.contains(item.uri);
-        MediaTile tile = (MediaTile) child;
-        tile.thumbnail.setImageAlpha(255);
-        tile.setBackgroundColor(BLACK);
+    private void updateTileSelectionOutline(MediaTile tile, MediaItem item) {
+        if (!item.uri.toString().equals(tile.boundKey)) return;
+        boolean selected = selectionMode && selectedUris.contains(item.uri);
         tile.setForeground(selected ? tile.selectionOutline : null);
+    }
+
+    private void refreshVisibleSelectionTiles() {
+        if (mediaGrid == null || visibleMedia.isEmpty()) return;
+        int firstPosition = mediaGrid.getFirstVisiblePosition();
+        int childCount = mediaGrid.getChildCount();
+        for (int i = 0; i < childCount; i++) {
+            int position = firstPosition + i;
+            if (position < 0 || position >= visibleMedia.size()) continue;
+            View child = mediaGrid.getChildAt(i);
+            if (child instanceof MediaTile) {
+                updateTileSelectionOutline((MediaTile) child, visibleMedia.get(position));
+            }
+        }
     }
 
     private void finishSwipeSelection() {
@@ -778,7 +794,9 @@ public final class MainActivity extends Activity {
             bottomCells[2].setText(moveProgressCompleted + "/" + moveProgressTotal);
         }
         updateModeIndicatorCells();
-        if (mediaAdapter != null) mediaAdapter.notifyDataSetChanged();
+        // Selection changes affect only the outline. Do not rebind the grid or reload
+        // thumbnails just to update a check/selection state.
+        refreshVisibleSelectionTiles();
     }
 
     private void startMoveProgress(int total) {
@@ -1772,6 +1790,7 @@ public final class MainActivity extends Activity {
         final TextView fileSize;
         final GradientDrawable selectionOutline;
         String boundKey;
+        Bitmap displayedThumbnail;
 
         MediaTile() {
             super(MainActivity.this);
@@ -1875,13 +1894,19 @@ public final class MainActivity extends Activity {
 
             MediaItem item = getItem(position);
             String key = item.uri.toString();
+            boolean sameItem = key.equals(tile.boundKey);
             tile.boundKey = key;
             tile.setTag(key);
-            boolean selected = selectionMode && selectedUris.contains(item.uri);
             tile.thumbnail.setImageAlpha(255);
             tile.setBackgroundColor(BLACK);
-            tile.setForeground(selected ? tile.selectionOutline : null);
-            tile.thumbnail.setImageDrawable(null);
+            tile.setForeground(selectionMode && selectedUris.contains(item.uri)
+                    ? tile.selectionOutline : null);
+            if (!sameItem) {
+                // A recycled tile must not briefly show the previous media, but a tile
+                // rebound to the same URI keeps its already-rendered thumbnail.
+                tile.thumbnail.setImageDrawable(null);
+                tile.displayedThumbnail = null;
+            }
 
             boolean isVideo = item.mimeType != null && item.mimeType.startsWith("video/");
             tile.fileSize.setVisibility(isVideo ? View.VISIBLE : View.GONE);
@@ -1894,9 +1919,14 @@ public final class MainActivity extends Activity {
             int height = Math.max(1, Math.round(width * 16f / 9f));
             Bitmap cachedThumbnail = thumbnailCache.get(key);
             if (cachedThumbnail != null) {
-                tile.thumbnail.setImageBitmap(cachedThumbnail);
+                if (tile.displayedThumbnail != cachedThumbnail) {
+                    tile.thumbnail.setImageBitmap(cachedThumbnail);
+                    tile.displayedThumbnail = cachedThumbnail;
+                }
             } else {
                 final MediaTile targetTile = tile;
+                // Do not clear or replace an already displayed thumbnail when a routine
+                // adapter rebind concerns the same media item.
                 thumbnailExecutor.execute(() -> {
                     Bitmap bitmap = loadThumbnail(item, width, height);
                     if (bitmap != null) {
@@ -1904,6 +1934,7 @@ public final class MainActivity extends Activity {
                         runOnUiThread(() -> {
                             if (key.equals(targetTile.boundKey)) {
                                 targetTile.thumbnail.setImageBitmap(bitmap);
+                                targetTile.displayedThumbnail = bitmap;
                             }
                         });
                     }
