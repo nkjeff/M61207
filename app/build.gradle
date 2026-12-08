@@ -2,6 +2,15 @@ plugins {
     id 'com.android.application'
 }
 
+def signingStorePath = System.getenv('M61207_KEYSTORE_PATH')
+def signingStorePassword = System.getenv('M61207_STORE_PASSWORD')
+def signingKeyAlias = System.getenv('M61207_KEY_ALIAS')
+def signingKeyPassword = System.getenv('M61207_KEY_PASSWORD')
+
+if (!signingStorePath || !signingStorePassword || !signingKeyAlias || !signingKeyPassword) {
+    throw new GradleException("A persistent M61207 release signing key is required. Configure the M61207_KEYSTORE_* environment variables.")
+}
+
 dependencies {
     implementation 'androidx.core:core:1.15.0'
 }
@@ -30,10 +39,10 @@ android {
 
     signingConfigs {
         fixedRelease {
-            storeFile file(System.getenv('M61207_KEYSTORE_PATH') ?: 'm61207-release.jks')
-            storePassword System.getenv('M61207_STORE_PASSWORD') ?: ''
-            keyAlias System.getenv('M61207_KEY_ALIAS') ?: 'm61207-release'
-            keyPassword System.getenv('M61207_KEY_PASSWORD') ?: ''
+            storeFile rootProject.file(signingStorePath)
+            storePassword signingStorePassword
+            keyAlias signingKeyAlias
+            keyPassword signingKeyPassword
         }
     }
 
@@ -41,11 +50,7 @@ android {
         release {
             minifyEnabled true
             shrinkResources true
-            if (System.getenv('M61207_KEYSTORE_PATH')) {
-                signingConfig signingConfigs.fixedRelease
-            } else {
-                signingConfig signingConfigs.debug
-            }
+            signingConfig signingConfigs.fixedRelease
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
