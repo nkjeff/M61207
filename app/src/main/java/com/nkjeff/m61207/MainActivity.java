@@ -24,7 +24,6 @@ import android.util.LruCache;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.AbsListView;
@@ -150,18 +149,16 @@ public final class MainActivity extends Activity {
     private final Set<Uri> swipeVisitedUris = new HashSet<>();
 
     private boolean swipeSelectionActive = false;
+    private boolean swipeDragStarted = false;
     private float lastSwipeX = Float.NaN;
     private float lastSwipeY = Float.NaN;
-    private MediaItem pendingSwipeStartItem;
-    private int pendingSwipeStartPosition = -1;
-    private float pendingSwipeStartX;
-    private float pendingSwipeStartY;
-    private int selectionTouchSlop;
+    private float touchDownRawX = Float.NaN;
+    private float touchDownRawY = Float.NaN;
 
     private final Runnable edgeAutoScrollRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!swipeSelectionActive || mediaGrid == null) return;
+            if (!swipeSelectionActive || !swipeDragStarted || mediaGrid == null) return;
 
             int scrollDelta = edgeScrollDelta(lastSwipeY);
             if (scrollDelta != 0) {
@@ -215,7 +212,6 @@ public final class MainActivity extends Activity {
     }
 
     private void buildInterface() {
-        selectionTouchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
         root = new FrameLayout(this);
         root.setBackgroundColor(BLACK);
 
@@ -593,29 +589,21 @@ public final class MainActivity extends Activity {
     private void beginSwipeSelection(MediaItem startItem, View startView, int position) {
         int[] location = new int[2];
         startView.getLocationOnScreen(location);
-        beginSwipeSelection(startItem, position,
-                location[0] + startView.getWidth() / 2f,
-                location[1] + startView.getHeight() / 2f, false);
-    }
 
-    private void beginSwipeSelection(MediaItem startItem, int position,
-                                     float startX, float startY, boolean toggleStart) {
+        // Start the selection stroke at the actual finger-down point, not the tile center.
+        // This keeps the first drag segment aligned with the user's gesture.
+        float startX = Float.isNaN(touchDownRawX)
+                ? location[0] + startView.getWidth() / 2f : touchDownRawX;
+        float startY = Float.isNaN(touchDownRawY)
+                ? location[1] + startView.getHeight() / 2f : touchDownRawY;
+
         swipeSelectionActive = true;
-        pendingSwipeStartItem = null;
-        pendingSwipeStartPosition = -1;
+        swipeDragStarted = false;
         swipeVisitedUris.clear();
         swipeVisitedUris.add(startItem.uri);
         lastSwipeX = startX;
         lastSwipeY = startY;
-
-        if (toggleStart) {
-            if (!selectedUris.add(startItem.uri)) selectedUris.remove(startItem.uri);
-            refreshSwipeSelectionTile(position, startItem);
-            bottomCells[2].setText("已选" + selectedUris.size());
-        }
-
         mediaGrid.removeCallbacks(edgeAutoScrollRunnable);
-        mediaGrid.postDelayed(edgeAutoScrollRunnable, 16L);
     }
 
     private boolean isPointInsideView(View view, float rawX, float rawY) {
@@ -695,12 +683,13 @@ public final class MainActivity extends Activity {
 
     private void finishSwipeSelection() {
         swipeSelectionActive = false;
+        swipeDragStarted = false;
         if (mediaGrid != null) mediaGrid.removeCallbacks(edgeAutoScrollRunnable);
         swipeVisitedUris.clear();
-        pendingSwipeStartItem = null;
-        pendingSwipeStartPosition = -1;
         lastSwipeX = Float.NaN;
         lastSwipeY = Float.NaN;
+        touchDownRawX = Float.NaN;
+        touchDownRawY = Float.NaN;
         if (selectedUris.isEmpty()) selectionMode = false;
         updateSelectionUi();
     }
@@ -711,6 +700,11 @@ public final class MainActivity extends Activity {
 
         if (swipeSelectionActive) {
             if (action == MotionEvent.ACTION_MOVE) {
+                if (!swipeDragStarted) {
+                    swipeDragStarted = true;
+                    mediaGrid.removeCallbacks(edgeAutoScrollRunnable);
+                    mediaGrid.postDelayed(edgeAutoScrollRunnable, 16L);
+                }
                 applySwipeSelectionAt(event.getRawX(), event.getRawY());
                 return true;
             }
@@ -718,36 +712,18 @@ public final class MainActivity extends Activity {
                 finishSwipeSelection();
                 return true;
             }
-            // Keep one finger in control of a selection stroke.
+            // A long-press owns the gesture until the finger is lifted.
             return true;
         }
 
+        // Merely moving a finger over the grid is left to GridView so normal scrolling
+        // and fling gestures continue to work, including while selection mode is active.
         if (action == MotionEvent.ACTION_DOWN) {
-            pendingSwipeStartItem = null;
-            pendingSwipeStartPosition = -1;
-            if (selectionMode
-                    && !isPointInsideView(topRow, event.getRawX(), event.getRawY())
-                    && !isPointInsideView(bottomRow, event.getRawX(), event.getRawY())) {
-                int position = mediaPositionAt(event.getRawX(), event.getRawY());
-                if (position >= 0 && position < visibleMedia.size()) {
-                    pendingSwipeStartItem = visibleMedia.get(position);
-                    pendingSwipeStartPosition = position;
-                    pendingSwipeStartX = event.getRawX();
-                    pendingSwipeStartY = event.getRawY();
-                }
-            }
-        } else if (action == MotionEvent.ACTION_MOVE && pendingSwipeStartItem != null) {
-            float dx = event.getRawX() - pendingSwipeStartX;
-            float dy = event.getRawY() - pendingSwipeStartY;
-            if (Math.hypot(dx, dy) > selectionTouchSlop) {
-                beginSwipeSelection(pendingSwipeStartItem, pendingSwipeStartPosition,
-                        pendingSwipeStartX, pendingSwipeStartY, true);
-                applySwipeSelectionAt(event.getRawX(), event.getRawY());
-                return true;
-            }
+            touchDownRawX = event.getRawX();
+            touchDownRawY = event.getRawY();
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            pendingSwipeStartItem = null;
-            pendingSwipeStartPosition = -1;
+            touchDownRawX = Float.NaN;
+            touchDownRawY = Float.NaN;
         }
 
         return super.dispatchTouchEvent(event);
@@ -764,8 +740,6 @@ public final class MainActivity extends Activity {
         swipeSelectionActive = false;
         if (mediaGrid != null) mediaGrid.removeCallbacks(edgeAutoScrollRunnable);
         swipeVisitedUris.clear();
-        pendingSwipeStartItem = null;
-        pendingSwipeStartPosition = -1;
         lastSwipeX = Float.NaN;
         lastSwipeY = Float.NaN;
         selectionMode = false;
