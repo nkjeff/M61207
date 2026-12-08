@@ -1512,9 +1512,8 @@ public final class MainActivity extends Activity {
             fileSize.setSingleLine(true);
             fileSize.setMaxLines(1);
             fileSize.setBackgroundColor(Color.TRANSPARENT);
-            fileSize.setShadowLayer(dp(1), 0f, dp(1), Color.BLACK);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                fileSize.setAutoSizeTextTypeUniformWithConfiguration(8, 11, 1,
+                fileSize.setAutoSizeTextTypeUniformWithConfiguration(6, 11, 1,
                         android.util.TypedValue.COMPLEX_UNIT_SP);
             }
             FrameLayout.LayoutParams labelParams = new FrameLayout.LayoutParams(
@@ -1537,7 +1536,7 @@ public final class MainActivity extends Activity {
             int childHeight = MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY);
             thumbnail.measure(childWidth, childHeight);
             fileSize.measure(
-                    MeasureSpec.makeMeasureSpec(Math.max(0, width - dp(2)), MeasureSpec.AT_MOST),
+                    MeasureSpec.makeMeasureSpec(Math.max(0, width - dp(2)), MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(height, MeasureSpec.AT_MOST));
         }
 
@@ -1554,17 +1553,20 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private String formatVideoFileSize(long bytes) {
+    private String formatVideoFileSize(long bytes, boolean compact) {
         if (bytes < 0) return "--";
-        if (bytes < 1024L) return bytes + " B";
-        final String[] units = {"KB", "MB", "GB", "TB"};
+        if (bytes < 1024L) return bytes + (compact ? "B" : " B");
+        final String[] units = compact
+                ? new String[]{"K", "M", "G", "T"}
+                : new String[]{"KB", "MB", "GB", "TB"};
         double value = bytes;
         int unit = -1;
         do {
             value /= 1024.0;
             unit++;
         } while (value >= 1024.0 && unit < units.length - 1);
-        return String.format(Locale.ROOT, "%.1f %s", value, units[unit]);
+        return String.format(Locale.ROOT, compact ? "%.1f%s" : "%.1f %s",
+                value, units[unit]);
     }
 
     private final class MediaAdapter extends BaseAdapter {
@@ -1599,7 +1601,11 @@ public final class MainActivity extends Activity {
 
             boolean isVideo = item.mimeType != null && item.mimeType.startsWith("video/");
             tile.fileSize.setVisibility(isVideo ? View.VISIBLE : View.GONE);
-            if (isVideo) tile.fileSize.setText(formatVideoFileSize(item.size));
+            if (isVideo) {
+                boolean compactSize = columnCount >= 10;
+                tile.fileSize.setTextSize(compactSize ? 8f : 11f);
+                tile.fileSize.setText(formatVideoFileSize(item.size, compactSize));
+            }
 
             int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / columnCount);
             int height = Math.max(1, Math.round(width * 16f / 9f));
