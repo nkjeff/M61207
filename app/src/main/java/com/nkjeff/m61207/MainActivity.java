@@ -1509,8 +1509,9 @@ public final class MainActivity extends Activity {
             fileSize.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
             fileSize.setGravity(Gravity.CENTER);
             fileSize.setIncludeFontPadding(false);
-            fileSize.setSingleLine(true);
-            fileSize.setMaxLines(1);
+            fileSize.setSingleLine(false);
+            fileSize.setMaxLines(2);
+            fileSize.setLineSpacing(0f, 0.9f);
             fileSize.setBackgroundColor(Color.TRANSPARENT);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 fileSize.setAutoSizeTextTypeUniformWithConfiguration(6, 11, 1,
@@ -1553,20 +1554,17 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private String formatVideoFileSize(long bytes, boolean compact) {
+    private String formatVideoFileSize(long bytes) {
         if (bytes < 0) return "--";
-        if (bytes < 1024L) return bytes + (compact ? "B" : " B");
-        final String[] units = compact
-                ? new String[]{"K", "M", "G", "T"}
-                : new String[]{"KB", "MB", "GB", "TB"};
+        if (bytes < 1024L) return bytes + "\nB";
+        final String[] units = {"KB", "MB", "GB", "TB"};
         double value = bytes;
         int unit = -1;
         do {
             value /= 1024.0;
             unit++;
         } while (value >= 1024.0 && unit < units.length - 1);
-        return String.format(Locale.ROOT, compact ? "%.1f%s" : "%.1f %s",
-                value, units[unit]);
+        return String.format(Locale.ROOT, "%.1f\n%s", value, units[unit]);
     }
 
     private final class MediaAdapter extends BaseAdapter {
@@ -1602,9 +1600,8 @@ public final class MainActivity extends Activity {
             boolean isVideo = item.mimeType != null && item.mimeType.startsWith("video/");
             tile.fileSize.setVisibility(isVideo ? View.VISIBLE : View.GONE);
             if (isVideo) {
-                boolean compactSize = columnCount >= 10;
-                tile.fileSize.setTextSize(compactSize ? 8f : 11f);
-                tile.fileSize.setText(formatVideoFileSize(item.size, compactSize));
+                tile.fileSize.setTextSize(columnCount >= 10 ? 9f : 11f);
+                tile.fileSize.setText(formatVideoFileSize(item.size));
             }
 
             int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / columnCount);
