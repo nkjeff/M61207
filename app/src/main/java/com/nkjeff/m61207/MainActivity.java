@@ -294,8 +294,7 @@ public final class MainActivity extends Activity {
                     return true;
                 }
                 if (filter == Filter.VIDEO) {
-                    if (internalMode) toggleArchiveMode();
-                    else enterInternalArchive();
+                    if (!internalMode) enterInternalArchive();
                     return true;
                 }
                 if (filter == Filter.RECORDING) {
