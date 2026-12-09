@@ -326,11 +326,6 @@ public final class MainActivity extends Activity {
         });
         bottomCells[1] = createCell("5");
         bottomCells[1].setOnClickListener(v -> {
-            if (selectionMode) {
-                if (selectedUris.size() == visibleMedia.size()) selectedUris.clear();
-                else for (MediaItem item : visibleMedia) selectedUris.add(item.uri);
-                updateSelectionUi(); return;
-            }
             columnCount = columnCount == 5 ? 10 : 5;
             mediaGrid.setNumColumns(columnCount);
             bottomCells[1].setText(String.valueOf(columnCount));
@@ -341,8 +336,12 @@ public final class MainActivity extends Activity {
             return true;
         });
         bottomCells[2] = createCell("0");
-        bottomCells[2].setClickable(false);
-        bottomCells[2].setFocusable(false);
+        bottomCells[2].setOnClickListener(v -> {
+            if (!selectionMode || moveProgressActive) return;
+            if (selectedUris.size() == visibleMedia.size()) selectedUris.clear();
+            else for (MediaItem item : visibleMedia) selectedUris.add(item.uri);
+            updateSelectionUi();
+        });
         bottomCells[3] = createCell("新旧");
         bottomCells[3].setOnClickListener(v -> {
             if (selectionMode) { deleteSelectedMedia(); return; }
@@ -730,7 +729,7 @@ public final class MainActivity extends Activity {
     private void updateSelectionUi() {
         if (selectionMode) {
             bottomCells[0].setText("退");
-            bottomCells[1].setText("全选");
+            bottomCells[1].setText(String.valueOf(columnCount));
             bottomCells[2].setText("已选" + selectedUris.size());
             bottomCells[3].setText("删除");
         } else {
