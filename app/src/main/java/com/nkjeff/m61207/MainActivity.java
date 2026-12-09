@@ -132,10 +132,6 @@ public final class MainActivity extends Activity {
     // Keep every visible thumbnail request queued. DiscardOldestPolicy silently drops
     // requests when private-file decoding is slower, leaving permanent black grid cells.
     private final ExecutorService thumbnailExecutor = Executors.newFixedThreadPool(4);
-    // Generate private-media thumbnails ahead of time without occupying the foreground pool.
-    // A single worker keeps background video decoding from overwhelming interactive scrolling.
-    private final ExecutorService internalThumbnailPrefetchExecutor =
-            Executors.newSingleThreadExecutor();
     private final Set<String> thumbnailRequests =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
     private long lastInternalThumbnailCacheTrim;
@@ -197,6 +193,7 @@ public final class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         configureSystemBars();
         buildInterface();
+        startInternalThumbnailPrefetch();
         requestMissingPermissionsOrLoad();
     }
 
@@ -431,46 +428,68 @@ public final class MainActivity extends Activity {
     private void loadLocalMedia(String directoryName, boolean expectedInternalMode,
                                 boolean expectedArchiveMode) {
         mediaExecutor.execute(() -> {
-            ArrayList<MediaItem> loaded = new ArrayList<>();
-            File directory = new File(getFilesDir(), directoryName);
-            File[] files = directory.listFiles();
-            if (files != null) {
-                for (File file : files) {
-                    if (!file.isFile() || file.length() <= 0) continue;
-                    String storedName = file.getName();
-                    int dot = storedName.lastIndexOf('.');
-                    String extension = dot >= 0 && dot < storedName.length() - 1
-                            ? storedName.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
-                    String mime = android.webkit.MimeTypeMap.getSingleton()
-                            .getMimeTypeFromExtension(extension);
-                    if (mime == null || (!mime.startsWith("image/") && !mime.startsWith("video/"))) continue;
-                    Properties metadata = readInternalMetadata(file);
-                    String name = metadata.getProperty("displayName", extractOriginalName(storedName));
-                    boolean video = mime.startsWith("video/");
-                    String loweredName = name.toLowerCase(Locale.ROOT);
-                    int flags = video
-                            ? (isScreenRecording(loweredName) ? FLAG_RECORDING : FLAG_VIDEO)
-                            : (isScreenshot(loweredName) ? FLAG_SCREENSHOT : FLAG_PHOTO);
-                    String relativePath = metadata.getProperty("relativePath", defaultMediaPath(video));
-                    try {
-                        Uri uri = FileProvider.getUriForFile(
-                                MainActivity.this, getPackageName() + ".provider", file);
-                        long id = ((long) storedName.hashCode()) & 0xffffffffL;
-                        loaded.add(new MediaItem(uri, mime, name, id,
-                                file.lastModified() / 1000L, file.length(), flags,
-                                file, name, relativePath));
-                    } catch (IllegalArgumentException ignored) {
-                        // Ignore files outside the configured private directories.
-                    }
-                }
-            }
+            ArrayList<MediaItem> loaded = readLocalMediaDirectory(directoryName);
             runOnUiThread(() -> {
                 if (internalMode != expectedInternalMode || archiveMode != expectedArchiveMode) return;
                 allMedia.clear();
                 allMedia.addAll(loaded);
                 applyFiltersAndSort();
-                preGenerateInternalThumbnails(new ArrayList<>(allMedia));
             });
+        });
+    }
+
+    private ArrayList<MediaItem> readLocalMediaDirectory(String directoryName) {
+        ArrayList<MediaItem> loaded = new ArrayList<>();
+        File directory = new File(getFilesDir(), directoryName);
+        File[] files = directory.listFiles();
+        if (files == null) return loaded;
+
+        for (File file : files) {
+            if (!file.isFile() || file.length() <= 0) continue;
+            String storedName = file.getName();
+            int dot = storedName.lastIndexOf('.');
+            String extension = dot >= 0 && dot < storedName.length() - 1
+                    ? storedName.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
+            String mime = android.webkit.MimeTypeMap.getSingleton()
+                    .getMimeTypeFromExtension(extension);
+            if (mime == null || (!mime.startsWith("image/") && !mime.startsWith("video/"))) continue;
+
+            Properties metadata = readInternalMetadata(file);
+            String name = metadata.getProperty("displayName", extractOriginalName(storedName));
+            boolean video = mime.startsWith("video/");
+            String loweredName = name.toLowerCase(Locale.ROOT);
+            int flags = video
+                    ? (isScreenRecording(loweredName) ? FLAG_RECORDING : FLAG_VIDEO)
+                    : (isScreenshot(loweredName) ? FLAG_SCREENSHOT : FLAG_PHOTO);
+            String relativePath = metadata.getProperty("relativePath", defaultMediaPath(video));
+            try {
+                Uri uri = FileProvider.getUriForFile(
+                        MainActivity.this, getPackageName() + ".provider", file);
+                long id = ((long) storedName.hashCode()) & 0xffffffffL;
+                loaded.add(new MediaItem(uri, mime, name, id,
+                        file.lastModified() / 1000L, file.length(), flags,
+                        file, name, relativePath));
+            } catch (IllegalArgumentException ignored) {
+                // Ignore files outside the configured private directories.
+            }
+        }
+        return loaded;
+    }
+
+    private void startInternalThumbnailPrefetch() {
+        final int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / 5);
+        final int height = Math.max(1, Math.round(width * 16f / 9f));
+        mediaExecutor.execute(() -> {
+            ArrayList<MediaItem> items = readLocalMediaDirectory("private_media");
+            items.addAll(readLocalMediaDirectory("internal_archive"));
+            Collections.sort(items, (a, b) -> Long.compare(b.dateAdded, a.dateAdded));
+
+            for (MediaItem item : items) {
+                if (item.internalFile == null) continue;
+                File diskCache = getInternalThumbnailCacheFile(item, width, height);
+                if (diskCache.isFile() && diskCache.length() > 0L) continue;
+                requestThumbnail(item, item.uri.toString(), width, height, thumbnailExecutor);
+            }
         });
     }
 
@@ -1206,6 +1225,7 @@ public final class MainActivity extends Activity {
         activeFilters.clear();
         updateFilterCells();
         updateSelectionUi();
+        startInternalThumbnailPrefetch();
         loadInternalMedia();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
@@ -1656,20 +1676,6 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void preGenerateInternalThumbnails(List<MediaItem> items) {
-        final int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / 5);
-        final int height = Math.max(1, Math.round(width * 16f / 9f));
-        for (MediaItem item : items) {
-            // Only app-private transferred/archived files are prefetched.
-            // System MediaStore items keep their existing on-demand thumbnail path.
-            if (item.internalFile == null) continue;
-            String key = item.uri.toString();
-            internalThumbnailPrefetchExecutor.execute(
-                    () -> requestThumbnail(item, key, width, height,
-                            internalThumbnailPrefetchExecutor));
-        }
-    }
-
     private void refreshVisibleThumbnailTiles(String key, Bitmap bitmap) {
         if (mediaGrid == null) return;
         int childCount = mediaGrid.getChildCount();
@@ -1905,7 +1911,6 @@ public final class MainActivity extends Activity {
         swipeSelectionActive = false;
         mediaExecutor.shutdownNow();
         thumbnailExecutor.shutdownNow();
-        internalThumbnailPrefetchExecutor.shutdownNow();
         thumbnailCache.evictAll();
         super.onDestroy();
     }
