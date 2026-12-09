@@ -1617,7 +1617,10 @@ public final class MainActivity extends Activity {
                 tile.fileSize.setText(formatVideoFileSize(item.size));
             }
 
-            int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / columnCount);
+            // Use the five-column thumbnail size as the single canonical size.
+            // Ten-column tiles display this bitmap scaled down, avoiding a second
+            // decode and a second on-disk thumbnail variant for the same media.
+            int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / 5);
             int height = Math.max(1, Math.round(width * 16f / 9f));
             Bitmap cachedThumbnail = thumbnailCache.get(key);
             if (cachedThumbnail != null) {
