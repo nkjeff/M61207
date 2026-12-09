@@ -1761,7 +1761,7 @@ public final class MainActivity extends Activity {
         if (files == null) return;
         long total = 0L;
         for (File file : files) if (file.isFile()) total += file.length();
-        final long limit = 128L * 1024L * 1024L;
+        final long limit = 2048L * 1024L * 1024L;
         if (total <= limit) return;
         java.util.Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
         for (File file : files) {
