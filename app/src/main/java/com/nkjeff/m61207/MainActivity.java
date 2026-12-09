@@ -489,8 +489,6 @@ public final class MainActivity extends Activity {
 
                 for (MediaItem item : items) {
                     if (item.internalFile == null) continue;
-                    File diskCache = getInternalThumbnailCacheFile(item, width, height);
-                    if (diskCache.isFile() && diskCache.length() > 0L) continue;
                     requestThumbnail(item, item.uri.toString(), width, height, thumbnailExecutor);
                 }
             } finally {
@@ -1659,8 +1657,7 @@ public final class MainActivity extends Activity {
                     tile.thumbnail.setImageBitmap(cachedThumbnail);
                     tile.displayedThumbnail = cachedThumbnail;
                 }
-            } else if (item.internalFile == null || internalThumbnailPrefetchScanComplete
-                    || getInternalThumbnailCacheFile(item, width, height).isFile()) {
+            } else if (item.internalFile == null || internalThumbnailPrefetchScanComplete) {
                 requestThumbnail(item, key, width, height, thumbnailExecutor);
             }
             return tile;
