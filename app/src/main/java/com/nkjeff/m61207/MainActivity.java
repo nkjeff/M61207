@@ -344,10 +344,14 @@ public final class MainActivity extends Activity {
         });
         bottomCells[3] = createCell("新旧");
         bottomCells[3].setOnClickListener(v -> {
-            if (selectionMode) { deleteSelectedMedia(); return; }
             sortBySize = !sortBySize;
-            bottomCells[3].setText(sortBySize ? "大小" : "新旧");
             applyFiltersAndSort();
+            updateSelectionUi();
+        });
+        bottomCells[3].setOnLongClickListener(v -> {
+            if (!selectionMode || moveProgressActive) return false;
+            deleteSelectedMedia();
+            return true;
         });
 
         for (TextView cell : bottomCells) {
@@ -731,7 +735,7 @@ public final class MainActivity extends Activity {
             bottomCells[0].setText("退");
             bottomCells[1].setText(String.valueOf(columnCount));
             bottomCells[2].setText("已选" + selectedUris.size());
-            bottomCells[3].setText("删除");
+            bottomCells[3].setText(sortBySize ? "大小" : "新旧");
         } else {
             bottomCells[0].setText(internalMode ? "返" : "刷");
             bottomCells[1].setText(String.valueOf(columnCount));
