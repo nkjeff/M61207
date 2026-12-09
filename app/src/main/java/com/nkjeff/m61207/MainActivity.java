@@ -1623,20 +1623,14 @@ public final class MainActivity extends Activity {
                     tile.displayedThumbnail = cachedThumbnail;
                 }
             } else if (thumbnailRequests.add(key)) {
-                final MediaTile targetTile = tile;
-                // Deduplicate requests while ensuring no item is silently discarded.
-                // Results are cached even if the recycled tile has since moved to another item.
+                // The request belongs to the media item, not to the tile that happened
+                // to start it. GridView may recycle that tile while decoding is running.
                 thumbnailExecutor.execute(() -> {
                     try {
                         Bitmap bitmap = loadThumbnail(item, width, height);
                         if (bitmap != null) {
                             thumbnailCache.put(key, bitmap);
-                            runOnUiThread(() -> {
-                                if (key.equals(targetTile.boundKey)) {
-                                    targetTile.thumbnail.setImageBitmap(bitmap);
-                                    targetTile.displayedThumbnail = bitmap;
-                                }
-                            });
+                            runOnUiThread(() -> refreshVisibleThumbnailTiles(key, bitmap));
                         }
                     } finally {
                         thumbnailRequests.remove(key);
@@ -1644,6 +1638,21 @@ public final class MainActivity extends Activity {
                 });
             }
             return tile;
+        }
+    }
+
+    private void refreshVisibleThumbnailTiles(String key, Bitmap bitmap) {
+        if (mediaGrid == null) return;
+        int childCount = mediaGrid.getChildCount();
+        for (int i = 0; i < childCount; i++) {
+            View child = mediaGrid.getChildAt(i);
+            if (child instanceof MediaTile) {
+                MediaTile tile = (MediaTile) child;
+                if (key.equals(tile.boundKey) && tile.displayedThumbnail != bitmap) {
+                    tile.thumbnail.setImageBitmap(bitmap);
+                    tile.displayedThumbnail = bitmap;
+                }
+            }
         }
     }
 
