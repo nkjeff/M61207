@@ -132,6 +132,10 @@ public final class MainActivity extends Activity {
     // Keep every visible thumbnail request queued. DiscardOldestPolicy silently drops
     // requests when private-file decoding is slower, leaving permanent black grid cells.
     private final ExecutorService thumbnailExecutor = Executors.newFixedThreadPool(4);
+    // Generate private-media thumbnails ahead of time without occupying the foreground pool.
+    // A single worker keeps background video decoding from overwhelming interactive scrolling.
+    private final ExecutorService internalThumbnailPrefetchExecutor =
+            Executors.newSingleThreadExecutor();
     private final Set<String> thumbnailRequests =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
     private long lastInternalThumbnailCacheTrim;
@@ -465,6 +469,7 @@ public final class MainActivity extends Activity {
                 allMedia.clear();
                 allMedia.addAll(loaded);
                 applyFiltersAndSort();
+                preGenerateInternalThumbnails(new ArrayList<>(allMedia));
             });
         });
     }
@@ -1628,22 +1633,40 @@ public final class MainActivity extends Activity {
                     tile.thumbnail.setImageBitmap(cachedThumbnail);
                     tile.displayedThumbnail = cachedThumbnail;
                 }
-            } else if (thumbnailRequests.add(key)) {
-                // The request belongs to the media item, not to the tile that happened
-                // to start it. GridView may recycle that tile while decoding is running.
-                thumbnailExecutor.execute(() -> {
-                    try {
-                        Bitmap bitmap = loadThumbnail(item, width, height);
-                        if (bitmap != null) {
-                            thumbnailCache.put(key, bitmap);
-                            runOnUiThread(() -> refreshVisibleThumbnailTiles(key, bitmap));
-                        }
-                    } finally {
-                        thumbnailRequests.remove(key);
-                    }
-                });
+            } else {
+                requestThumbnail(item, key, width, height, thumbnailExecutor);
             }
             return tile;
+        }
+    }
+
+    private void requestThumbnail(MediaItem item, String key, int width, int height,
+                                   ExecutorService executor) {
+        if (thumbnailCache.get(key) != null || !thumbnailRequests.add(key)) return;
+        executor.execute(() -> {
+            try {
+                Bitmap bitmap = loadThumbnail(item, width, height);
+                if (bitmap != null) {
+                    thumbnailCache.put(key, bitmap);
+                    runOnUiThread(() -> refreshVisibleThumbnailTiles(key, bitmap));
+                }
+            } finally {
+                thumbnailRequests.remove(key);
+            }
+        });
+    }
+
+    private void preGenerateInternalThumbnails(List<MediaItem> items) {
+        final int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / 5);
+        final int height = Math.max(1, Math.round(width * 16f / 9f));
+        for (MediaItem item : items) {
+            // Only app-private transferred/archived files are prefetched.
+            // System MediaStore items keep their existing on-demand thumbnail path.
+            if (item.internalFile == null) continue;
+            String key = item.uri.toString();
+            internalThumbnailPrefetchExecutor.execute(
+                    () -> requestThumbnail(item, key, width, height,
+                            internalThumbnailPrefetchExecutor));
         }
     }
 
@@ -1882,6 +1905,7 @@ public final class MainActivity extends Activity {
         swipeSelectionActive = false;
         mediaExecutor.shutdownNow();
         thumbnailExecutor.shutdownNow();
+        internalThumbnailPrefetchExecutor.shutdownNow();
         thumbnailCache.evictAll();
         super.onDestroy();
     }
