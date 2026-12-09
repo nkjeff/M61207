@@ -290,8 +290,7 @@ public final class MainActivity extends Activity {
                     return true;
                 }
                 if (filter == Filter.SCREENSHOT) {
-                    if (internalMode) leaveInternalMedia();
-                    else enterInternalMedia();
+                    if (!internalMode) enterInternalMedia();
                     return true;
                 }
                 if (filter == Filter.VIDEO) {
