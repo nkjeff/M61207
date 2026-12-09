@@ -134,7 +134,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService thumbnailExecutor = Executors.newFixedThreadPool(4);
     private final Set<String> thumbnailRequests =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
-    private volatile boolean internalThumbnailPrefetchScanComplete;
+    private volatile boolean internalThumbnailPrefetchScanComplete = true;
     private long lastInternalThumbnailCacheTrim;
     private final LruCache<String, Bitmap> thumbnailCache = new LruCache<String, Bitmap>(
             (int) Math.max(4L * 1024L * 1024L, Runtime.getRuntime().maxMemory() / 12L)) {
@@ -195,7 +195,6 @@ public final class MainActivity extends Activity {
         configureSystemBars();
         buildInterface();
         CrashReportApplication.recordOperation(this, "正在初始化媒体界面", null);
-        startInternalThumbnailPrefetch();
         requestMissingPermissionsOrLoad();
     }
 
@@ -449,54 +448,64 @@ public final class MainActivity extends Activity {
         if (files == null) return loaded;
 
         for (File file : files) {
-            if (!file.isFile() || file.length() <= 0) continue;
-            String storedName = file.getName();
-            int dot = storedName.lastIndexOf('.');
-            String extension = dot >= 0 && dot < storedName.length() - 1
-                    ? storedName.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
-            String mime = android.webkit.MimeTypeMap.getSingleton()
-                    .getMimeTypeFromExtension(extension);
-            if (mime == null || (!mime.startsWith("image/") && !mime.startsWith("video/"))) continue;
-
-            Properties metadata = readInternalMetadata(file);
-            String name = metadata.getProperty("displayName", extractOriginalName(storedName));
-            boolean video = mime.startsWith("video/");
-            String loweredName = name.toLowerCase(Locale.ROOT);
-            int flags = video
-                    ? (isScreenRecording(loweredName) ? FLAG_RECORDING : FLAG_VIDEO)
-                    : (isScreenshot(loweredName) ? FLAG_SCREENSHOT : FLAG_PHOTO);
-            String relativePath = metadata.getProperty("relativePath", defaultMediaPath(video));
-            try {
-                Uri uri = FileProvider.getUriForFile(
-                        MainActivity.this, getPackageName() + ".provider", file);
-                long id = ((long) storedName.hashCode()) & 0xffffffffL;
-                loaded.add(new MediaItem(uri, mime, name, id,
-                        file.lastModified() / 1000L, file.length(), flags,
-                        file, name, relativePath));
-            } catch (IllegalArgumentException ignored) {
-                // Ignore files outside the configured private directories.
-            }
+            MediaItem item = readLocalMediaFile(file);
+            if (item != null) loaded.add(item);
         }
         return loaded;
     }
 
-    private void startInternalThumbnailPrefetch() {
-        CrashReportApplication.recordOperation(this, "正在扫描并预生成内部媒体缩略图", null);
+    private MediaItem readLocalMediaFile(File file) {
+        if (file == null || !file.isFile() || file.length() <= 0) return null;
+        String storedName = file.getName();
+        int dot = storedName.lastIndexOf('.');
+        String extension = dot >= 0 && dot < storedName.length() - 1
+                ? storedName.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
+        String mime = android.webkit.MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(extension);
+        if (mime == null || (!mime.startsWith("image/") && !mime.startsWith("video/"))) return null;
+
+        Properties metadata = readInternalMetadata(file);
+        String name = metadata.getProperty("displayName", extractOriginalName(storedName));
+        boolean video = mime.startsWith("video/");
+        String loweredName = name.toLowerCase(Locale.ROOT);
+        int flags = video
+                ? (isScreenRecording(loweredName) ? FLAG_RECORDING : FLAG_VIDEO)
+                : (isScreenshot(loweredName) ? FLAG_SCREENSHOT : FLAG_PHOTO);
+        String relativePath = metadata.getProperty("relativePath", defaultMediaPath(video));
+        try {
+            Uri uri = FileProvider.getUriForFile(
+                    MainActivity.this, getPackageName() + ".provider", file);
+            long id = ((long) storedName.hashCode()) & 0xffffffffL;
+            return new MediaItem(uri, mime, name, id,
+                    file.lastModified() / 1000L, file.length(), flags,
+                    file, name, relativePath);
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    private void startInternalThumbnailPrefetch(List<File> importedFiles) {
+        if (importedFiles == null || importedFiles.isEmpty()) return;
+        CrashReportApplication.recordOperation(this, "正在预生成新导入媒体缩略图", null);
         internalThumbnailPrefetchScanComplete = false;
         final int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / 5);
         final int height = Math.max(1, Math.round(width * 16f / 9f));
         mediaExecutor.execute(() -> {
             try {
-                ArrayList<MediaItem> items = readLocalMediaDirectory("private_media");
-                items.addAll(readLocalMediaDirectory("internal_archive"));
+                ArrayList<MediaItem> items = new ArrayList<>();
+                for (File file : importedFiles) {
+                    MediaItem item = readLocalMediaFile(file);
+                    if (item != null) items.add(item);
+                }
                 Collections.sort(items, (a, b) -> Long.compare(b.dateAdded, a.dateAdded));
-
                 for (MediaItem item : items) {
-                    if (item.internalFile == null) continue;
                     requestThumbnail(item, item.uri.toString(), width, height, thumbnailExecutor);
                 }
             } finally {
                 internalThumbnailPrefetchScanComplete = true;
+                runOnUiThread(() -> {
+                    if (mediaAdapter != null) mediaAdapter.notifyDataSetChanged();
+                });
             }
         });
     }
@@ -1175,6 +1184,7 @@ public final class MainActivity extends Activity {
         Toast.makeText(this, "正在转移到 APP 内部空间…", Toast.LENGTH_SHORT).show();
         mediaExecutor.execute(() -> {
             ArrayList<Uri> copiedSources = new ArrayList<>();
+            ArrayList<File> importedFiles = new ArrayList<>();
             int failed = 0;
             File directory = new File(getFilesDir(), "private_media");
             if (!directory.exists() && !directory.mkdirs()) {
@@ -1210,6 +1220,7 @@ public final class MainActivity extends Activity {
                     }
                     if (complete) {
                         writeInternalMetadata(destination, item);
+                        importedFiles.add(destination);
                         copiedSources.add(item.uri);
                     } else {
                         if (destination.exists()) destination.delete();
@@ -1219,11 +1230,12 @@ public final class MainActivity extends Activity {
                 }
             }
             final int failureCount = failed;
-            runOnUiThread(() -> finishTransferToInternal(copiedSources, failureCount));
+            runOnUiThread(() -> finishTransferToInternal(copiedSources, importedFiles, failureCount));
         });
     }
 
-    private void finishTransferToInternal(ArrayList<Uri> copiedSources, int failedCount) {
+    private void finishTransferToInternal(ArrayList<Uri> copiedSources,
+                                          ArrayList<File> importedFiles, int failedCount) {
         transferInProgress = false;
         finishMoveProgress();
         if (copiedSources.isEmpty()) {
@@ -1237,7 +1249,7 @@ public final class MainActivity extends Activity {
         activeFilters.clear();
         updateFilterCells();
         updateSelectionUi();
-        startInternalThumbnailPrefetch();
+        startInternalThumbnailPrefetch(importedFiles);
         loadInternalMedia();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
@@ -1772,7 +1784,9 @@ public final class MainActivity extends Activity {
         File directory = new File(getCacheDir(), "internal_thumbnails");
         if (!directory.isDirectory()) directory.mkdirs();
         File source = item.internalFile;
-        String identity = source.getAbsolutePath() + "|" + source.length() + "|"
+        // Stored filenames are unique and remain unchanged when media moves between
+        // private_media and internal_archive, so the disk thumbnail survives that move.
+        String identity = source.getName() + "|" + source.length() + "|"
                 + source.lastModified() + "|" + width + "x" + height;
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256")
