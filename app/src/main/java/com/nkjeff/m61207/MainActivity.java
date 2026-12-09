@@ -776,19 +776,6 @@ public final class MainActivity extends Activity {
         lastMoveProgressDispatch = 0L;
     }
 
-    private boolean hasMediaManagementAccess() {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-                && MediaStore.canManageMedia(this);
-    }
-
-    private void startMediaDeleteRequest(List<Uri> uris, int requestCode) throws Exception {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasMediaManagementAccess()) {
-            Toast.makeText(this, "未启用免确认删除权限，仍需系统确认", Toast.LENGTH_SHORT).show();
-        }
-        android.app.PendingIntent request = MediaStore.createDeleteRequest(getContentResolver(), uris);
-        startIntentSenderForResult(request.getIntentSender(), requestCode, null, 0, 0, 0);
-    }
-
     private void deleteSelectedMedia() {
         if (internalMode) {
             deleteSelectedInternalMedia();
@@ -799,7 +786,9 @@ public final class MainActivity extends Activity {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
-                startMediaDeleteRequest(new ArrayList<>(selectedUris), REQUEST_DELETE);
+                android.app.PendingIntent request = MediaStore.createDeleteRequest(
+                        getContentResolver(), new ArrayList<>(selectedUris));
+                startIntentSenderForResult(request.getIntentSender(), REQUEST_DELETE, null, 0, 0, 0);
             } catch (Exception e) {
                 Toast.makeText(this, "无法发起删除授权", Toast.LENGTH_SHORT).show();
             }
@@ -1251,7 +1240,10 @@ public final class MainActivity extends Activity {
         loadInternalMedia();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
-                startMediaDeleteRequest(copiedSources, REQUEST_TRANSFER_DELETE);
+                android.app.PendingIntent request = MediaStore.createDeleteRequest(
+                        getContentResolver(), copiedSources);
+                startIntentSenderForResult(request.getIntentSender(), REQUEST_TRANSFER_DELETE,
+                        null, 0, 0, 0);
                 String message = failedCount == 0
                         ? "已复制到内部空间，请确认移除原件"
                         : "部分媒体已导入，请确认移除原件；失败 " + failedCount + " 项";
