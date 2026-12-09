@@ -194,6 +194,7 @@ public final class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         configureSystemBars();
         buildInterface();
+        CrashReportApplication.recordOperation(this, "正在初始化媒体界面", null);
         startInternalThumbnailPrefetch();
         requestMissingPermissionsOrLoad();
     }
@@ -428,6 +429,8 @@ public final class MainActivity extends Activity {
 
     private void loadLocalMedia(String directoryName, boolean expectedInternalMode,
                                 boolean expectedArchiveMode) {
+        CrashReportApplication.recordOperation(this,
+                directoryName.equals("internal_archive") ? "正在读取内部归档" : "正在读取内部媒体", null);
         mediaExecutor.execute(() -> {
             ArrayList<MediaItem> loaded = readLocalMediaDirectory(directoryName);
             runOnUiThread(() -> {
@@ -478,6 +481,7 @@ public final class MainActivity extends Activity {
     }
 
     private void startInternalThumbnailPrefetch() {
+        CrashReportApplication.recordOperation(this, "正在扫描并预生成内部媒体缩略图", null);
         internalThumbnailPrefetchScanComplete = false;
         final int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / 5);
         final int height = Math.max(1, Math.round(width * 16f / 9f));
@@ -873,6 +877,7 @@ public final class MainActivity extends Activity {
         }
 
         transferInProgress = true;
+        CrashReportApplication.recordOperation(this, "正在恢复媒体到系统媒体库（" + chosen.size() + " 项）", null);
         startMoveProgress(chosen.size());
         Toast.makeText(this, "正在撤销转移，恢复到系统媒体库…", Toast.LENGTH_SHORT).show();
         mediaExecutor.execute(() -> {
@@ -1123,6 +1128,8 @@ public final class MainActivity extends Activity {
         File destinationDirectory = new File(getFilesDir(),
                 movingIntoArchive ? "internal_archive" : "private_media");
         transferInProgress = true;
+        CrashReportApplication.recordOperation(this,
+                movingIntoArchive ? "正在移入内部归档（" + chosen.size() + " 项）" : "正在移出内部归档（" + chosen.size() + " 项）", null);
         startMoveProgress(chosen.size());
         Toast.makeText(this, movingIntoArchive ? "正在移入内部归档…" : "正在移出内部归档…",
                 Toast.LENGTH_SHORT).show();
@@ -1163,6 +1170,7 @@ public final class MainActivity extends Activity {
         }
 
         transferInProgress = true;
+        CrashReportApplication.recordOperation(this, "正在转移媒体到 APP 内部空间（" + chosen.size() + " 项）", null);
         startMoveProgress(chosen.size());
         Toast.makeText(this, "正在转移到 APP 内部空间…", Toast.LENGTH_SHORT).show();
         mediaExecutor.execute(() -> {
@@ -1339,6 +1347,7 @@ public final class MainActivity extends Activity {
     }
 
     private void loadMedia() {
+        CrashReportApplication.recordOperation(this, "正在读取系统媒体库", null);
         final boolean readImages = canReadImages();
         final boolean readVideos = canReadVideos();
 
@@ -1479,6 +1488,7 @@ public final class MainActivity extends Activity {
     }
 
     private void openMedia(MediaItem item) {
+        CrashReportApplication.recordOperation(this, "正在打开媒体", item.displayName);
         String mimeType = null;
         try {
             mimeType = getContentResolver().getType(item.uri);
@@ -1701,6 +1711,9 @@ public final class MainActivity extends Activity {
         // Private files are already directly accessible: avoid routing them through
         // FileProvider/ContentResolver's typed-thumbnail path, which adds overhead.
         if (item.internalFile != null) {
+            CrashReportApplication.recordOperation(this,
+                    isVideo ? "正在解码内部视频缩略图" : "正在解码内部图片缩略图",
+                    item.displayName);
             File diskCache = getInternalThumbnailCacheFile(item, width, height);
             if (diskCache.isFile() && diskCache.length() > 0L) {
                 Bitmap cached = BitmapFactory.decodeFile(diskCache.getAbsolutePath());
