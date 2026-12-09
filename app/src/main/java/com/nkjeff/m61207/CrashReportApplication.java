@@ -117,12 +117,18 @@ public final class CrashReportApplication extends Application {
                 if (processName != null && !processName.equals(getPackageName())
                         && !processName.startsWith(getPackageName() + ":")) continue;
 
+                if (!isDiagnosticExitReason(exit.getReason())) continue;
                 String id = exit.getTimestamp() + "|" + exit.getPid() + "|" + exit.getReason();
                 if (processed.contains(id)) continue;
 
                 StringBuilder entry = new StringBuilder();
                 entry.append("\n========== Android 系统进程退出记录 ==========\n")
                         .append("时间: ").append(formatTime(exit.getTimestamp())).append('\n')
+                        .append("应用版本: ").append(getAppVersion()).append('\n')
+                        .append("设备: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append('\n')
+                        .append("Android: ").append(Build.VERSION.RELEASE)
+                        .append(" (SDK ").append(Build.VERSION.SDK_INT).append(")\n")
+                        .append(getRecentContext())
                         .append("进程: ").append(processName).append('\n')
                         .append("PID: ").append(exit.getPid()).append('\n')
                         .append("退出原因: ").append(reasonName(exit.getReason()))
@@ -165,6 +171,18 @@ public final class CrashReportApplication extends Application {
                     + " Android process exit record(s)");
         } catch (Throwable error) {
             Log.e(TAG, "Failed to collect Android process exit records", error);
+        }
+    }
+
+    private boolean isDiagnosticExitReason(int reason) {
+        switch (reason) {
+            case android.app.ApplicationExitInfo.REASON_EXIT_SELF:
+            case android.app.ApplicationExitInfo.REASON_PERMISSION_CHANGE:
+            case android.app.ApplicationExitInfo.REASON_USER_REQUESTED:
+            case android.app.ApplicationExitInfo.REASON_USER_STOPPED:
+                return false;
+            default:
+                return true;
         }
     }
 
