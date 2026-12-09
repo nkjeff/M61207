@@ -1,8 +1,10 @@
 package com.nkjeff.m61207;
 
 import android.app.Application;
+import android.content.Context;
 import android.os.Build;
 import android.os.Process;
+import android.util.Log;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -14,11 +16,16 @@ import java.util.Date;
 import java.util.Locale;
 
 public final class CrashReportApplication extends Application {
+    private static final String TAG = "M61207-CrashReport";
     private Thread.UncaughtExceptionHandler previousHandler;
 
     @Override
-    public void onCreate() {
-        super.onCreate();
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
+        installCrashHandler();
+    }
+
+    private void installCrashHandler() {
         previousHandler = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
             saveCrashReport(thread, throwable);
@@ -29,12 +36,16 @@ public final class CrashReportApplication extends Application {
                 System.exit(10);
             }
         });
+        Log.i(TAG, "Uncaught exception handler installed");
     }
 
     private void saveCrashReport(Thread thread, Throwable throwable) {
+        File temporary = null;
         try {
             File directory = new File(getFilesDir(), "crash_reports");
-            if (!directory.exists() && !directory.mkdirs()) return;
+            if (!directory.exists() && !directory.mkdirs() && !directory.isDirectory()) {
+                throw new java.io.IOException("Cannot create crash report directory: " + directory);
+            }
 
             StringWriter stack = new StringWriter();
             throwable.printStackTrace(new PrintWriter(stack));
@@ -46,18 +57,18 @@ public final class CrashReportApplication extends Application {
                     + "应用: " + getPackageName() + "\n"
                     + "设备: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
                     + "Android: " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")\n"
+                    + "进程 PID: " + Process.myPid() + "\n"
                     + "线程: " + thread.getName() + " (id=" + thread.getId() + ")\n"
                     + "异常: " + throwable.getClass().getName() + "\n\n"
                     + stack;
 
             File target = new File(directory, "latest-crash.txt");
-            File temporary = new File(directory, "latest-crash.tmp");
+            temporary = new File(directory, "latest-crash.tmp");
             try (FileOutputStream output = new FileOutputStream(temporary, false)) {
                 output.write(report.getBytes(StandardCharsets.UTF_8));
                 output.flush();
                 output.getFD().sync();
             }
-            if (target.exists() && !target.delete()) return;
             if (!temporary.renameTo(target)) {
                 try (FileOutputStream output = new FileOutputStream(target, false)) {
                     output.write(report.getBytes(StandardCharsets.UTF_8));
@@ -66,8 +77,11 @@ public final class CrashReportApplication extends Application {
                 }
                 temporary.delete();
             }
-        } catch (Throwable ignored) {
-            // Preserve the original crash; diagnostic logging must never mask it.
+            Log.e(TAG, "Saved uncaught exception report to " + target);
+        } catch (Throwable loggingFailure) {
+            if (temporary != null) temporary.delete();
+            Log.e(TAG, "Failed to save uncaught exception report", loggingFailure);
+            Log.e(TAG, "Original uncaught exception", throwable);
         }
     }
 }
