@@ -50,6 +50,8 @@ import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.Properties;
@@ -132,6 +134,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService thumbnailExecutor = Executors.newFixedThreadPool(4);
     private final Set<String> thumbnailRequests =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private long lastInternalThumbnailCacheTrim;
     private final LruCache<String, Bitmap> thumbnailCache = new LruCache<String, Bitmap>(
             (int) Math.max(4L * 1024L * 1024L, Runtime.getRuntime().maxMemory() / 12L)) {
         @Override
@@ -1662,8 +1665,18 @@ public final class MainActivity extends Activity {
         // Private files are already directly accessible: avoid routing them through
         // FileProvider/ContentResolver's typed-thumbnail path, which adds overhead.
         if (item.internalFile != null) {
-            if (isVideo) return decodeInternalVideoThumbnail(item.internalFile, width, height);
-            return decodeInternalImageThumbnail(item.internalFile, width, height);
+            File diskCache = getInternalThumbnailCacheFile(item, width, height);
+            if (diskCache.isFile() && diskCache.length() > 0L) {
+                Bitmap cached = BitmapFactory.decodeFile(diskCache.getAbsolutePath());
+                if (cached != null) return cached;
+                // A partial cache write must never block regeneration.
+                diskCache.delete();
+            }
+            Bitmap decoded = isVideo
+                    ? decodeInternalVideoThumbnail(item.internalFile, width, height)
+                    : decodeInternalImageThumbnail(item.internalFile, width, height);
+            if (decoded != null) saveInternalThumbnailCache(diskCache, decoded);
+            return decoded;
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1704,6 +1717,59 @@ public final class MainActivity extends Activity {
         }
 
         return decodeFallback(item, width, height);
+    }
+
+    private File getInternalThumbnailCacheFile(MediaItem item, int width, int height) {
+        File directory = new File(getCacheDir(), "internal_thumbnails");
+        if (!directory.isDirectory()) directory.mkdirs();
+        File source = item.internalFile;
+        String identity = source.getAbsolutePath() + "|" + source.length() + "|"
+                + source.lastModified() + "|" + width + "x" + height;
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder name = new StringBuilder(digest.length * 2);
+            for (byte value : digest) name.append(String.format(Locale.ROOT, "%02x", value & 0xff));
+            return new File(directory, name + ".jpg");
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    private void saveInternalThumbnailCache(File target, Bitmap bitmap) {
+        File temporary = new File(target.getParentFile(), target.getName() + ".tmp");
+        try (FileOutputStream stream = new FileOutputStream(temporary)) {
+            if (bitmap.compress(Bitmap.CompressFormat.JPEG, 88, stream)) {
+                stream.flush();
+                if (!temporary.renameTo(target)) {
+                    temporary.delete();
+                }
+            } else {
+                temporary.delete();
+            }
+        } catch (IOException ignored) {
+            temporary.delete();
+        }
+        trimInternalThumbnailCache(target.getParentFile());
+    }
+
+    private synchronized void trimInternalThumbnailCache(File directory) {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - lastInternalThumbnailCacheTrim < 60000L) return;
+        lastInternalThumbnailCacheTrim = now;
+        File[] files = directory.listFiles();
+        if (files == null) return;
+        long total = 0L;
+        for (File file : files) if (file.isFile()) total += file.length();
+        final long limit = 128L * 1024L * 1024L;
+        if (total <= limit) return;
+        java.util.Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+        for (File file : files) {
+            if (!file.isFile()) continue;
+            long length = file.length();
+            if (file.delete()) total -= length;
+            if (total <= limit * 3L / 4L) break;
+        }
     }
 
     private Bitmap decodeInternalVideoThumbnail(File file, int width, int height) {
