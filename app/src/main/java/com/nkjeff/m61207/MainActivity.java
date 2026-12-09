@@ -134,6 +134,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService thumbnailExecutor = Executors.newFixedThreadPool(4);
     private final Set<String> thumbnailRequests =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private volatile boolean internalThumbnailPrefetchScanComplete;
     private long lastInternalThumbnailCacheTrim;
     private final LruCache<String, Bitmap> thumbnailCache = new LruCache<String, Bitmap>(
             (int) Math.max(4L * 1024L * 1024L, Runtime.getRuntime().maxMemory() / 12L)) {
@@ -477,18 +478,23 @@ public final class MainActivity extends Activity {
     }
 
     private void startInternalThumbnailPrefetch() {
+        internalThumbnailPrefetchScanComplete = false;
         final int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / 5);
         final int height = Math.max(1, Math.round(width * 16f / 9f));
         mediaExecutor.execute(() -> {
-            ArrayList<MediaItem> items = readLocalMediaDirectory("private_media");
-            items.addAll(readLocalMediaDirectory("internal_archive"));
-            Collections.sort(items, (a, b) -> Long.compare(b.dateAdded, a.dateAdded));
+            try {
+                ArrayList<MediaItem> items = readLocalMediaDirectory("private_media");
+                items.addAll(readLocalMediaDirectory("internal_archive"));
+                Collections.sort(items, (a, b) -> Long.compare(b.dateAdded, a.dateAdded));
 
-            for (MediaItem item : items) {
-                if (item.internalFile == null) continue;
-                File diskCache = getInternalThumbnailCacheFile(item, width, height);
-                if (diskCache.isFile() && diskCache.length() > 0L) continue;
-                requestThumbnail(item, item.uri.toString(), width, height, thumbnailExecutor);
+                for (MediaItem item : items) {
+                    if (item.internalFile == null) continue;
+                    File diskCache = getInternalThumbnailCacheFile(item, width, height);
+                    if (diskCache.isFile() && diskCache.length() > 0L) continue;
+                    requestThumbnail(item, item.uri.toString(), width, height, thumbnailExecutor);
+                }
+            } finally {
+                internalThumbnailPrefetchScanComplete = true;
             }
         });
     }
@@ -1653,7 +1659,8 @@ public final class MainActivity extends Activity {
                     tile.thumbnail.setImageBitmap(cachedThumbnail);
                     tile.displayedThumbnail = cachedThumbnail;
                 }
-            } else {
+            } else if (item.internalFile == null || internalThumbnailPrefetchScanComplete
+                    || getInternalThumbnailCacheFile(item, width, height).isFile()) {
                 requestThumbnail(item, key, width, height, thumbnailExecutor);
             }
             return tile;
