@@ -171,12 +171,10 @@ public final class MainActivity extends Activity {
     };
 
     private FrameLayout root;
-    private LinearLayout topRow;
-    private LinearLayout bottomRow;
+    private View controlsOverlay;
     private GridView mediaGrid;
     private MediaAdapter mediaAdapter;
     private final TextView[] filterCells = new TextView[4];
-    private final TextView[] bottomCells = new TextView[4];
 
     private int columnCount = 5;
     private boolean sortBySize = false;
@@ -185,16 +183,17 @@ public final class MainActivity extends Activity {
     private boolean archiveMode = false;
     private boolean transferInProgress = false;
     private boolean moveProgressActive = false;
-    private int moveProgressCompleted = 0;
-    private int moveProgressTotal = 0;
-    private long lastMoveProgressDispatch = 0L;
+    private float pinchStartDistance;
+    private boolean pinchGestureActive;
+    private boolean pinchHandled;
+    private float pullStartY = Float.NaN;
+    private boolean pullStartedAtTop;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         configureSystemBars();
         buildInterface();
-        CrashReportApplication.recordOperation(this, "正在初始化媒体界面", null);
         requestMissingPermissionsOrLoad();
     }
 
@@ -257,166 +256,132 @@ public final class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         LinearLayout controls = new LinearLayout(this);
-        controls.setOrientation(LinearLayout.VERTICAL);
+        controls.setOrientation(LinearLayout.HORIZONTAL);
         controls.setGravity(Gravity.CENTER);
         controls.setBackgroundColor(Color.TRANSPARENT);
 
-        topRow = new LinearLayout(this);
-        topRow.setOrientation(LinearLayout.HORIZONTAL);
         for (int i = 0; i < Filter.values().length; i++) {
             final Filter filter = Filter.values()[i];
             TextView cell = createCell(filter.label);
             filterCells[i] = cell;
             cell.setOnClickListener(v -> {
-                if (activeFilters.contains(filter)) {
-                    activeFilters.remove(filter);
-                } else {
-                    activeFilters.add(filter);
-                }
+                if (transferInProgress) return;
+                if (!activeFilters.add(filter)) activeFilters.remove(filter);
                 updateFilterCells();
                 applyFiltersAndSort();
             });
             cell.setOnLongClickListener(v -> {
-                if (filter == Filter.PHOTO) {
-                    if (archiveMode) {
-                        Toast.makeText(this, "请长按“录屏”将选中媒体移出归档", Toast.LENGTH_SHORT).show();
-                    } else if (!selectionMode || selectedUris.isEmpty()) {
-                        Toast.makeText(this, "请先长按媒体进入多选", Toast.LENGTH_SHORT).show();
-                    } else if (internalMode) {
-                        restoreSelectedInternalMedia();
-                    } else {
-                        transferSelectedMediaToInternal();
-                    }
-                    return true;
-                }
-                if (filter == Filter.SCREENSHOT) {
-                    if (!internalMode) enterInternalMedia();
-                    return true;
-                }
-                if (filter == Filter.VIDEO) {
-                    if (!internalMode) enterInternalArchive();
-                    return true;
-                }
-                if (filter == Filter.RECORDING) {
-                    if (internalMode) {
-                        if (!selectionMode || selectedUris.isEmpty()) {
-                            Toast.makeText(this, "请先长按媒体进入多选", Toast.LENGTH_SHORT).show();
-                        } else {
-                            moveSelectedInternalArchive();
-                        }
-                    }
-                    return true;
-                }
-                return false;
+                handleFilterLongPress(filter);
+                return true;
             });
-            topRow.addView(cell, new LinearLayout.LayoutParams(0, dp(60), 1f));
+            controls.addView(cell, new LinearLayout.LayoutParams(0, dp(60), 1f));
         }
-        controls.addView(topRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(60)));
 
-        bottomRow = new LinearLayout(this);
-        bottomRow.setOrientation(LinearLayout.HORIZONTAL);
-
-        bottomCells[0] = createCell("刷");
-        bottomCells[0].setOnClickListener(v -> {
-            if (selectionMode) exitSelectionMode();
-            else if (archiveMode) toggleArchiveMode();
-            else if (internalMode) leaveInternalMedia();
-            else requestMissingPermissionsOrLoad();
-        });
-        bottomCells[1] = createCell("5");
-        bottomCells[1].setOnClickListener(v -> {
-            columnCount = columnCount == 5 ? 10 : 5;
-            mediaGrid.setNumColumns(columnCount);
-            bottomCells[1].setText(String.valueOf(columnCount));
-            mediaAdapter.notifyDataSetChanged();
-        });
-        bottomCells[1].setOnLongClickListener(v -> {
-            shareLatestCrashReport();
-            return true;
-        });
-        bottomCells[2] = createCell("0");
-        bottomCells[2].setOnClickListener(v -> {
-            if (!selectionMode || moveProgressActive) return;
-            if (selectedUris.size() == visibleMedia.size()) selectedUris.clear();
-            else for (MediaItem item : visibleMedia) selectedUris.add(item.uri);
-            updateSelectionUi();
-        });
-        bottomCells[3] = createCell("新旧");
-        bottomCells[3].setOnClickListener(v -> {
-            sortBySize = !sortBySize;
-            applyFiltersAndSort();
-            updateSelectionUi();
-        });
-        bottomCells[3].setOnLongClickListener(v -> {
-            if (!selectionMode || moveProgressActive) return false;
-            deleteSelectedMedia();
-            return true;
-        });
-
-        for (TextView cell : bottomCells) {
-            bottomRow.addView(cell, new LinearLayout.LayoutParams(0, dp(60), 1f));
-        }
-        controls.addView(bottomRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(60)));
-
+        controlsOverlay = controls;
         FrameLayout.LayoutParams controlsParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(60), Gravity.CENTER);
         root.addView(controls, controlsParams);
 
         setContentView(root);
         updateFilterCells();
-        updateModeIndicatorCells();
+        updateSelectionUi();
+    }
+
+    private void handleFilterLongPress(Filter filter) {
+        if (transferInProgress) return;
+        if (filter == Filter.RECORDING) {
+            if (selectionMode && !selectedUris.isEmpty()) deleteSelectedMedia();
+            else {
+                sortBySize = !sortBySize;
+                applyFiltersAndSort();
+            }
+            return;
+        }
+
+        if (selectionMode && !selectedUris.isEmpty()) {
+            if (filter == Filter.PHOTO) {
+                if (internalMode) restoreSelectedInternalMedia();
+                else {
+                    exitSelectionMode();
+                    refreshCurrentMedia();
+                }
+            } else if (filter == Filter.SCREENSHOT) {
+                if (archiveMode) moveSelectedInternalArchive();
+                else if (!internalMode) transferSelectedMediaToInternal(false);
+            } else if (filter == Filter.VIDEO) {
+                if (!internalMode) transferSelectedMediaToInternal(true);
+                else if (!archiveMode) moveSelectedInternalArchive();
+            }
+            return;
+        }
+
+        if (filter == Filter.PHOTO) {
+            if (internalMode) leaveInternalMedia();
+            else refreshCurrentMedia();
+        } else if (filter == Filter.SCREENSHOT) {
+            enterInternalMedia();
+        } else if (filter == Filter.VIDEO) {
+            enterInternalArchive();
+        }
     }
 
     private void enterInternalMedia() {
-        if (internalMode) return;
+        if (transferInProgress) return;
         internalMode = true;
         archiveMode = false;
         selectionMode = false;
         selectedUris.clear();
         activeFilters.clear();
-        updateFilterCells();
         updateSelectionUi();
         loadInternalMedia();
     }
 
     private void enterInternalArchive() {
-        if (internalMode || transferInProgress) return;
+        if (transferInProgress) return;
         internalMode = true;
         archiveMode = true;
         selectionMode = false;
         selectedUris.clear();
         activeFilters.clear();
-        updateFilterCells();
         updateSelectionUi();
         loadArchiveMedia();
     }
 
     private void leaveInternalMedia() {
-        if (!internalMode) return;
+        if (transferInProgress) return;
         internalMode = false;
         archiveMode = false;
         selectionMode = false;
         selectedUris.clear();
         activeFilters.clear();
-        updateFilterCells();
         updateSelectionUi();
         loadMedia();
     }
 
     private void toggleArchiveMode() {
         if (!internalMode || transferInProgress) return;
-        archiveMode = !archiveMode;
-        selectionMode = false;
-        selectedUris.clear();
-        activeFilters.clear();
-        updateFilterCells();
-        updateSelectionUi();
+        if (archiveMode) enterInternalMedia();
+        else enterInternalArchive();
+    }
+
+    private void refreshCurrentMedia() {
+        if (transferInProgress) return;
         if (archiveMode) loadArchiveMedia();
         else if (internalMode) loadInternalMedia();
         else loadMedia();
+    }
+
+    private void setColumnCount(int count) {
+        if (columnCount == count) return;
+        columnCount = count;
+        mediaGrid.setNumColumns(count);
+        mediaAdapter.notifyDataSetChanged();
+    }
+
+    private boolean isGridAtTop() {
+        return mediaGrid != null && mediaGrid.getFirstVisiblePosition() == 0
+                && (mediaGrid.getChildCount() == 0
+                || mediaGrid.getChildAt(0).getTop() >= mediaGrid.getPaddingTop());
     }
 
     private void loadInternalMedia() {
@@ -429,8 +394,6 @@ public final class MainActivity extends Activity {
 
     private void loadLocalMedia(String directoryName, boolean expectedInternalMode,
                                 boolean expectedArchiveMode) {
-        CrashReportApplication.recordOperation(this,
-                directoryName.equals("internal_archive") ? "正在读取内部归档" : "正在读取内部媒体", null);
         mediaExecutor.execute(() -> {
             ArrayList<MediaItem> loaded = readLocalMediaDirectory(directoryName);
             runOnUiThread(() -> {
@@ -487,7 +450,6 @@ public final class MainActivity extends Activity {
 
     private void startInternalThumbnailPrefetch(List<File> importedFiles) {
         if (importedFiles == null || importedFiles.isEmpty()) return;
-        CrashReportApplication.recordOperation(this, "正在预生成新导入媒体缩略图", null);
         internalThumbnailPrefetchScanComplete = false;
         final int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / 5);
         final int height = Math.max(1, Math.round(width * 16f / 9f));
@@ -528,14 +490,11 @@ public final class MainActivity extends Activity {
     private void updateFilterCells() {
         Filter[] filters = Filter.values();
         for (int i = 0; i < filters.length; i++) {
-            applyCellActiveIndicator(filterCells[i], activeFilters.contains(filters[i]));
-        }
-    }
-
-    private void updateModeIndicatorCells() {
-        int activeIndex = internalMode ? (archiveMode ? 3 : 2) : 0;
-        for (int i = 0; i < bottomCells.length; i++) {
-            applyCellActiveIndicator(bottomCells[i], i == activeIndex);
+            boolean currentMode = i == 0 && !internalMode
+                    || i == 1 && internalMode && !archiveMode
+                    || i == 2 && archiveMode;
+            applyCellActiveIndicator(filterCells[i],
+                    activeFilters.contains(filters[i]) || currentMode);
         }
     }
 
@@ -629,7 +588,7 @@ public final class MainActivity extends Activity {
             if (!swipeVisitedUris.add(item.uri)) continue;
             if (!selectedUris.add(item.uri)) selectedUris.remove(item.uri);
             refreshSwipeSelectionTile(position, item);
-            bottomCells[2].setText("已选" + selectedUris.size());
+
         }
 
         lastSwipeX = currentX;
@@ -681,6 +640,47 @@ public final class MainActivity extends Activity {
     public boolean dispatchTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
 
+        if (action == MotionEvent.ACTION_DOWN) {
+            touchDownRawX = event.getRawX();
+            touchDownRawY = event.getRawY();
+            pullStartedAtTop = !selectionMode && !transferInProgress
+                    && isGridAtTop()
+                    && isPointInsideView(mediaGrid, event.getRawX(), event.getRawY())
+                    && !isPointInsideView(controlsOverlay, event.getRawX(), event.getRawY());
+            pullStartY = pullStartedAtTop ? event.getRawY() : Float.NaN;
+        }
+
+        if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() >= 2
+                && !swipeSelectionActive) {
+            pinchGestureActive = true;
+            pinchHandled = false;
+            pinchStartDistance = pointerDistance(event);
+            pullStartedAtTop = false;
+            pullStartY = Float.NaN;
+        }
+
+        if (pinchGestureActive) {
+            if (action == MotionEvent.ACTION_MOVE && event.getPointerCount() >= 2
+                    && !pinchHandled && pinchStartDistance > 0f) {
+                float distance = pointerDistance(event);
+                if (distance < pinchStartDistance * 0.78f) {
+                    setColumnCount(10);
+                    pinchHandled = true;
+                } else if (distance > pinchStartDistance * 1.22f) {
+                    setColumnCount(5);
+                    pinchHandled = true;
+                }
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                pinchGestureActive = false;
+                pinchHandled = false;
+                pinchStartDistance = 0f;
+                touchDownRawX = Float.NaN;
+                touchDownRawY = Float.NaN;
+            }
+            return true;
+        }
+
         if (swipeSelectionActive) {
             if (action == MotionEvent.ACTION_MOVE) {
                 if (!swipeDragStarted) {
@@ -695,21 +695,29 @@ public final class MainActivity extends Activity {
                 finishSwipeSelection();
                 return true;
             }
-            // A long-press owns the gesture until the finger is lifted.
             return true;
         }
 
-        // Merely moving a finger over the grid is left to GridView so normal scrolling
-        // and fling gestures continue to work, including while selection mode is active.
-        if (action == MotionEvent.ACTION_DOWN) {
-            touchDownRawX = event.getRawX();
-            touchDownRawY = event.getRawY();
-        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+        boolean refresh = action == MotionEvent.ACTION_UP && pullStartedAtTop
+                && !Float.isNaN(pullStartY)
+                && event.getRawY() - pullStartY >= dp(96)
+                && isGridAtTop() && !selectionMode && !transferInProgress;
+
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            pullStartY = Float.NaN;
+            pullStartedAtTop = false;
             touchDownRawX = Float.NaN;
             touchDownRawY = Float.NaN;
         }
 
-        return super.dispatchTouchEvent(event);
+        boolean handled = super.dispatchTouchEvent(event);
+        if (refresh) refreshCurrentMedia();
+        return handled;
+    }
+
+    private float pointerDistance(MotionEvent event) {
+        return (float) Math.hypot(event.getX(0) - event.getX(1),
+                event.getY(0) - event.getY(1));
     }
 
     private void toggleSelection(MediaItem item) {
@@ -731,52 +739,16 @@ public final class MainActivity extends Activity {
     }
 
     private void updateSelectionUi() {
-        if (selectionMode) {
-            bottomCells[0].setText("退");
-            bottomCells[1].setText(String.valueOf(columnCount));
-            bottomCells[2].setText("已选" + selectedUris.size());
-            bottomCells[3].setText(sortBySize ? "大小" : "新旧");
-        } else {
-            bottomCells[0].setText(internalMode ? "返" : "刷");
-            bottomCells[1].setText(String.valueOf(columnCount));
-            bottomCells[2].setText(String.valueOf(visibleMedia.size()));
-            bottomCells[3].setText(sortBySize ? "大小" : "新旧");
-        }
-        if (moveProgressActive) {
-            bottomCells[2].setText(moveProgressCompleted + "/" + moveProgressTotal);
-        }
-        updateModeIndicatorCells();
-        // Selection changes affect only the outline. Do not rebind the grid or reload
-        // thumbnails just to update a check/selection state.
+        updateFilterCells();
         refreshVisibleSelectionTiles();
     }
 
-    private void startMoveProgress(int total) {
+    private void startMoveProgress() {
         moveProgressActive = true;
-        moveProgressCompleted = 0;
-        moveProgressTotal = Math.max(1, total);
-        lastMoveProgressDispatch = 0L;
-        updateSelectionUi();
-    }
-
-    private void updateMoveProgress(int completed) {
-        final int current = Math.max(0, Math.min(completed, moveProgressTotal));
-        long now = android.os.SystemClock.uptimeMillis();
-        if (current < moveProgressTotal && current > 1
-                && now - lastMoveProgressDispatch < 120L) return;
-        lastMoveProgressDispatch = now;
-        runOnUiThread(() -> {
-            if (!moveProgressActive || bottomCells[2] == null) return;
-            moveProgressCompleted = current;
-            bottomCells[2].setText(current + "/" + moveProgressTotal);
-        });
     }
 
     private void finishMoveProgress() {
         moveProgressActive = false;
-        moveProgressCompleted = 0;
-        moveProgressTotal = 0;
-        lastMoveProgressDispatch = 0L;
     }
 
     private void deleteSelectedMedia() {
@@ -796,13 +768,13 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, "无法发起删除授权", Toast.LENGTH_SHORT).show();
             }
         } else {
-            int deleted = 0;
             for (Uri uri : new ArrayList<>(selectedUris)) {
-                try { if (getContentResolver().delete(uri, null, null) > 0) deleted++; }
+                try { getContentResolver().delete(uri, null, null); }
                 catch (SecurityException ignored) { }
             }
-            Toast.makeText(this, "已删除 " + deleted + " 项", Toast.LENGTH_SHORT).show();
-            exitSelectionMode(); loadMedia();
+            Toast.makeText(this, "删除完成", Toast.LENGTH_SHORT).show();
+            exitSelectionMode();
+            loadMedia();
         }
     }
 
@@ -876,30 +848,29 @@ public final class MainActivity extends Activity {
         }
 
         transferInProgress = true;
-        CrashReportApplication.recordOperation(this, "正在恢复媒体到系统媒体库（" + chosen.size() + " 项）", null);
-        startMoveProgress(chosen.size());
+        startMoveProgress();
         Toast.makeText(this, "正在撤销转移，恢复到系统媒体库…", Toast.LENGTH_SHORT).show();
         mediaExecutor.execute(() -> {
-            int restored = 0;
+
             int failed = 0;
-            int processed = 0;
             for (MediaItem item : chosen) {
-                if (restoreInternalItem(item)) restored++;
-                else failed++;
-                updateMoveProgress(++processed);
+                if (!restoreInternalItem(item)) failed++;
             }
-            final int restoredCount = restored;
+
             final int failedCount = failed;
             runOnUiThread(() -> {
                 transferInProgress = false;
+                internalMode = false;
+                archiveMode = false;
                 selectionMode = false;
                 selectedUris.clear();
+                activeFilters.clear();
                 finishMoveProgress();
                 updateSelectionUi();
-                loadInternalMedia();
-                String message = "已恢复 " + restoredCount + " 项到系统媒体库";
-                if (failedCount > 0) message += "，失败 " + failedCount + " 项仍保留在内部空间";
-                Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                loadMedia();
+                Toast.makeText(this, failedCount == 0
+                        ? "已恢复到外部界面" : "部分恢复失败，副本仍保留在内部空间",
+                        Toast.LENGTH_LONG).show();
             });
         });
     }
@@ -1005,11 +976,9 @@ public final class MainActivity extends Activity {
             return;
         }
         mediaExecutor.execute(() -> {
-            int deleted = 0;
-            for (File file : files) if (deleteLocalMediaFile(file)) deleted++;
-            final int count = deleted;
+            for (File file : files) deleteLocalMediaFile(file);
             runOnUiThread(() -> {
-                Toast.makeText(this, "已直接删除 " + count + " 项", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "删除完成", Toast.LENGTH_SHORT).show();
                 exitSelectionMode();
                 if (archiveMode) loadArchiveMedia();
                 else loadInternalMedia();
@@ -1119,69 +1088,50 @@ public final class MainActivity extends Activity {
         for (MediaItem item : allMedia) {
             if (selectedUris.contains(item.uri) && item.internalFile != null) chosen.add(item);
         }
-        if (chosen.isEmpty()) {
-            Toast.makeText(this, "请先选择内部媒体", Toast.LENGTH_SHORT).show();
-            return;
-        }
+        if (chosen.isEmpty()) return;
+
         boolean movingIntoArchive = !archiveMode;
-        File destinationDirectory = new File(getFilesDir(),
+        File destination = new File(getFilesDir(),
                 movingIntoArchive ? "internal_archive" : "private_media");
         transferInProgress = true;
-        CrashReportApplication.recordOperation(this,
-                movingIntoArchive ? "正在移入内部归档（" + chosen.size() + " 项）" : "正在移出内部归档（" + chosen.size() + " 项）", null);
-        startMoveProgress(chosen.size());
-        Toast.makeText(this, movingIntoArchive ? "正在移入内部归档…" : "正在移出内部归档…",
-                Toast.LENGTH_SHORT).show();
+        startMoveProgress();
         mediaExecutor.execute(() -> {
-            int moved = 0;
-            int processed = 0;
             for (MediaItem item : chosen) {
-                if (moveLocalMediaFile(item.internalFile, destinationDirectory)) moved++;
-                updateMoveProgress(++processed);
+                moveLocalMediaFile(item.internalFile, destination);
             }
-            final int movedCount = moved;
             runOnUiThread(() -> {
                 transferInProgress = false;
+                internalMode = true;
+                archiveMode = movingIntoArchive;
                 selectionMode = false;
                 selectedUris.clear();
+                activeFilters.clear();
                 finishMoveProgress();
                 updateSelectionUi();
-                if (archiveMode) loadArchiveMedia();
-                else loadInternalMedia();
-                Toast.makeText(this,
-                        (movingIntoArchive ? "已移入内部归档 " : "已移出内部归档 ") + movedCount + " 项",
-                        Toast.LENGTH_LONG).show();
+                refreshCurrentMedia();
             });
         });
     }
 
-    private void transferSelectedMediaToInternal() {
-        if (internalMode || transferInProgress) return;
-        if (selectedUris.isEmpty()) {
-            Toast.makeText(this, "请先选择媒体", Toast.LENGTH_SHORT).show();
-            return;
-        }
+    private void transferSelectedMediaToInternal(boolean toArchive) {
+        if (internalMode || transferInProgress || selectedUris.isEmpty()) return;
         ArrayList<MediaItem> chosen = new ArrayList<>();
-        for (MediaItem item : allMedia) if (selectedUris.contains(item.uri)) chosen.add(item);
-        if (chosen.isEmpty()) {
-            Toast.makeText(this, "没有可转移的媒体", Toast.LENGTH_SHORT).show();
-            return;
+        for (MediaItem item : allMedia) {
+            if (selectedUris.contains(item.uri)) chosen.add(item);
         }
+        if (chosen.isEmpty()) return;
 
         transferInProgress = true;
-        CrashReportApplication.recordOperation(this, "正在转移媒体到 APP 内部空间（" + chosen.size() + " 项）", null);
-        startMoveProgress(chosen.size());
-        Toast.makeText(this, "正在转移到 APP 内部空间…", Toast.LENGTH_SHORT).show();
+        startMoveProgress();
         mediaExecutor.execute(() -> {
             ArrayList<Uri> copiedSources = new ArrayList<>();
             ArrayList<File> importedFiles = new ArrayList<>();
             int failed = 0;
-            File directory = new File(getFilesDir(), "private_media");
+            File directory = new File(getFilesDir(),
+                    toArchive ? "internal_archive" : "private_media");
             if (!directory.exists() && !directory.mkdirs()) {
                 failed = chosen.size();
-                updateMoveProgress(chosen.size());
             } else {
-                int processed = 0;
                 for (MediaItem item : chosen) {
                     String safeName = item.displayName == null ? "media" : item.displayName;
                     safeName = safeName.replace('/', '_').replace('\\', '_').trim();
@@ -1206,7 +1156,6 @@ public final class MainActivity extends Activity {
                         }
                         complete = true;
                     } catch (Exception ignored) {
-                        // Never remove a source unless its private copy was verified.
                     }
                     if (complete) {
                         writeInternalMetadata(destination, item);
@@ -1216,16 +1165,17 @@ public final class MainActivity extends Activity {
                         if (destination.exists()) destination.delete();
                         failed++;
                     }
-                    updateMoveProgress(++processed);
                 }
             }
             final int failureCount = failed;
-            runOnUiThread(() -> finishTransferToInternal(copiedSources, importedFiles, failureCount));
+            runOnUiThread(() -> finishTransferToInternal(
+                    copiedSources, importedFiles, failureCount, toArchive));
         });
     }
 
     private void finishTransferToInternal(ArrayList<Uri> copiedSources,
-                                          ArrayList<File> importedFiles, int failedCount) {
+                                          ArrayList<File> importedFiles, int failedCount,
+                                          boolean toArchive) {
         transferInProgress = false;
         finishMoveProgress();
         if (copiedSources.isEmpty()) {
@@ -1234,36 +1184,34 @@ public final class MainActivity extends Activity {
             return;
         }
         internalMode = true;
+        archiveMode = toArchive;
         selectionMode = false;
         selectedUris.clear();
         activeFilters.clear();
-        updateFilterCells();
         updateSelectionUi();
         startInternalThumbnailPrefetch(importedFiles);
-        loadInternalMedia();
+        refreshCurrentMedia();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 android.app.PendingIntent request = MediaStore.createDeleteRequest(
                         getContentResolver(), copiedSources);
                 startIntentSenderForResult(request.getIntentSender(), REQUEST_TRANSFER_DELETE,
                         null, 0, 0, 0);
-                String message = failedCount == 0
-                        ? "已复制到内部空间，请确认移除原件"
-                        : "部分媒体已导入，请确认移除原件；失败 " + failedCount + " 项";
-                Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                Toast.makeText(this, failedCount == 0
+                        ? "已复制，请确认移除外部原件" : "部分媒体已复制，请确认移除外部原件",
+                        Toast.LENGTH_LONG).show();
             } catch (Exception ignored) {
-                Toast.makeText(this, "已导入内部空间，原件保留", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "已复制到内部空间，外部原件保留", Toast.LENGTH_LONG).show();
             }
         } else {
-            int deleted = 0;
             for (Uri uri : copiedSources) {
                 try {
-                    if (getContentResolver().delete(uri, null, null) > 0) deleted++;
+                    getContentResolver().delete(uri, null, null);
                 } catch (SecurityException ignored) { }
             }
-            String message = "已导入内部空间，成功移除原件 " + deleted + " 项";
-            if (failedCount > 0) message += "，导入失败 " + failedCount + " 项";
-            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+            Toast.makeText(this, failedCount == 0
+                    ? "已转移到内部空间" : "部分媒体已转移，失败项仍保留",
+                    Toast.LENGTH_LONG).show();
         }
     }
 
@@ -1284,7 +1232,7 @@ public final class MainActivity extends Activity {
             } else {
                 Toast.makeText(this, "内部副本已保存，原媒体保留", Toast.LENGTH_LONG).show();
             }
-            if (internalMode) loadInternalMedia();
+            refreshCurrentMedia();
         }
     }
 
@@ -1352,7 +1300,6 @@ public final class MainActivity extends Activity {
     }
 
     private void loadMedia() {
-        CrashReportApplication.recordOperation(this, "正在读取系统媒体库", null);
         final boolean readImages = canReadImages();
         final boolean readVideos = canReadVideos();
 
@@ -1487,13 +1434,9 @@ public final class MainActivity extends Activity {
         }
         Collections.sort(visibleMedia, comparator);
         if (mediaAdapter != null) mediaAdapter.notifyDataSetChanged();
-        if (bottomCells[2] != null && !selectionMode && !moveProgressActive) {
-            bottomCells[2].setText(String.valueOf(visibleMedia.size()));
-        }
     }
 
     private void openMedia(MediaItem item) {
-        CrashReportApplication.recordOperation(this, "正在打开媒体", item.displayName);
         String mimeType = null;
         try {
             mimeType = getContentResolver().getType(item.uri);
@@ -1533,7 +1476,6 @@ public final class MainActivity extends Activity {
 
     private final class MediaTile extends FrameLayout {
         final ImageView thumbnail;
-        final TextView fileSize;
         final GradientDrawable selectionOutline;
         String boundKey;
         Bitmap displayedThumbnail;
@@ -1541,7 +1483,6 @@ public final class MainActivity extends Activity {
         MediaTile() {
             super(MainActivity.this);
             setBackgroundColor(BLACK);
-            setClipToPadding(true);
             selectionOutline = new GradientDrawable();
             selectionOutline.setColor(Color.TRANSPARENT);
             selectionOutline.setStroke(Math.max(1, dp(1)), WHITE);
@@ -1553,27 +1494,6 @@ public final class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
 
-            fileSize = new TextView(MainActivity.this);
-            fileSize.setTextColor(Color.WHITE);
-            fileSize.setTextSize(11);
-            fileSize.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
-            fileSize.setGravity(Gravity.CENTER);
-            fileSize.setIncludeFontPadding(false);
-            fileSize.setSingleLine(false);
-            fileSize.setMaxLines(2);
-            fileSize.setLineSpacing(0f, 0.9f);
-            fileSize.setBackgroundColor(Color.TRANSPARENT);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                fileSize.setAutoSizeTextTypeUniformWithConfiguration(6, 11, 1,
-                        android.util.TypedValue.COMPLEX_UNIT_SP);
-            }
-            FrameLayout.LayoutParams labelParams = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
-            labelParams.leftMargin = dp(1);
-            labelParams.rightMargin = dp(1);
-            addView(fileSize, labelParams);
-
             setLayoutParams(new AbsListView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
@@ -1583,38 +1503,15 @@ public final class MainActivity extends Activity {
             int width = MeasureSpec.getSize(widthMeasureSpec);
             int height = Math.round(width * 16f / 9f);
             setMeasuredDimension(width, height);
-            int childWidth = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY);
-            int childHeight = MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY);
-            thumbnail.measure(childWidth, childHeight);
-            fileSize.measure(
-                    MeasureSpec.makeMeasureSpec(Math.max(0, width - dp(2)), MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(height, MeasureSpec.AT_MOST));
+            thumbnail.measure(
+                    MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
         }
 
         @Override
         protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
-            int width = right - left;
-            int height = bottom - top;
-            thumbnail.layout(0, 0, width, height);
-            int labelWidth = fileSize.getMeasuredWidth();
-            int labelHeight = fileSize.getMeasuredHeight();
-            int labelLeft = (width - labelWidth) / 2;
-            int labelTop = (height - labelHeight) / 2;
-            fileSize.layout(labelLeft, labelTop, labelLeft + labelWidth, labelTop + labelHeight);
+            thumbnail.layout(0, 0, right - left, bottom - top);
         }
-    }
-
-    private String formatVideoFileSize(long bytes) {
-        if (bytes < 0) return "--";
-        if (bytes < 1024L) return bytes + "\nB";
-        final String[] units = {"KB", "MB", "GB", "TB"};
-        double value = bytes;
-        int unit = -1;
-        do {
-            value /= 1024.0;
-            unit++;
-        } while (value >= 1024.0 && unit < units.length - 1);
-        return String.format(Locale.ROOT, "%.1f\n%s", value, units[unit]);
     }
 
     private final class MediaAdapter extends BaseAdapter {
@@ -1652,13 +1549,6 @@ public final class MainActivity extends Activity {
                 // rebound to the same URI keeps its already-rendered thumbnail.
                 tile.thumbnail.setImageDrawable(null);
                 tile.displayedThumbnail = null;
-            }
-
-            boolean isVideo = item.mimeType != null && item.mimeType.startsWith("video/");
-            tile.fileSize.setVisibility(isVideo ? View.VISIBLE : View.GONE);
-            if (isVideo) {
-                tile.fileSize.setTextSize(columnCount >= 10 ? 9f : 11f);
-                tile.fileSize.setText(formatVideoFileSize(item.size));
             }
 
             // Use the five-column thumbnail size as the single canonical size.
@@ -1716,9 +1606,6 @@ public final class MainActivity extends Activity {
         // Private files are already directly accessible: avoid routing them through
         // FileProvider/ContentResolver's typed-thumbnail path, which adds overhead.
         if (item.internalFile != null) {
-            CrashReportApplication.recordOperation(this,
-                    isVideo ? "正在解码内部视频缩略图" : "正在解码内部图片缩略图",
-                    item.displayName);
             File diskCache = getInternalThumbnailCacheFile(item, width, height);
             if (diskCache.isFile() && diskCache.length() > 0L) {
                 Bitmap cached = BitmapFactory.decodeFile(diskCache.getAbsolutePath());
@@ -1885,30 +1772,6 @@ public final class MainActivity extends Activity {
             }
         } catch (Exception ignored) {
             return null;
-        }
-    }
-
-    private void shareLatestCrashReport() {
-        File report = new File(new File(getFilesDir(), "crash_reports"), "latest-crash.txt");
-        if (!report.isFile() || report.length() <= 0L) {
-            Toast.makeText(this, "暂无崩溃日志", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        try {
-            Uri reportUri = FileProvider.getUriForFile(
-                    this, getPackageName() + ".provider", report);
-            Intent share = new Intent(Intent.ACTION_SEND);
-            share.setType("text/plain");
-            share.putExtra(Intent.EXTRA_SUBJECT, "M61207 崩溃日志");
-            share.putExtra(Intent.EXTRA_STREAM, reportUri);
-            share.setClipData(ClipData.newRawUri("M61207-crash-log", reportUri));
-            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            Intent chooser = Intent.createChooser(share, "导出崩溃日志");
-            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(chooser);
-        } catch (Exception error) {
-            Toast.makeText(this, "导出崩溃日志失败：" + error.getClass().getSimpleName(),
-                    Toast.LENGTH_LONG).show();
         }
     }
 
