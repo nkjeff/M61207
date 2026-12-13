@@ -359,12 +359,6 @@ public final class MainActivity extends Activity {
         loadMedia();
     }
 
-    private void toggleArchiveMode() {
-        if (!internalMode || transferInProgress) return;
-        if (archiveMode) enterInternalMedia();
-        else enterInternalArchive();
-    }
-
     private void refreshCurrentMedia() {
         if (transferInProgress) return;
         if (archiveMode) loadArchiveMedia();
@@ -1832,14 +1826,6 @@ public final class MainActivity extends Activity {
     public void onBackPressed() {
         if (selectionMode) {
             exitSelectionMode();
-            return;
-        }
-        if (archiveMode) {
-            toggleArchiveMode();
-            return;
-        }
-        if (internalMode) {
-            leaveInternalMedia();
             return;
         }
         super.onBackPressed();
