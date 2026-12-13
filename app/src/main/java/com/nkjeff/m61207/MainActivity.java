@@ -1122,11 +1122,8 @@ public final class MainActivity extends Activity {
             final boolean anyFailed = failed;
             runOnUiThread(() -> {
                 transferInProgress = false;
-                internalMode = true;
-                archiveMode = movingIntoArchive;
                 selectionMode = false;
                 selectedUris.clear();
-                activeFilters.clear();
                 updateSelectionUi();
                 refreshCurrentMedia();
                 Toast.makeText(this, !anyMoved ? "移动失败，媒体仍保留"
@@ -1179,11 +1176,8 @@ public final class MainActivity extends Activity {
             updateSelectionUi();
             return;
         }
-        internalMode = true;
-        archiveMode = toArchive;
         selectionMode = false;
         selectedUris.clear();
-        activeFilters.clear();
         updateSelectionUi();
         startInternalThumbnailPrefetch(importedFiles);
         refreshCurrentMedia();
