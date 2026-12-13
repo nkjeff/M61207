@@ -75,16 +75,14 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_TRANSFER_DELETE = 61209;
 
     private enum Filter {
-        PHOTO("图", FLAG_PHOTO),
-        SCREENSHOT("截", FLAG_SCREENSHOT),
-        VIDEO("视", FLAG_VIDEO),
-        RECORDING("录", FLAG_RECORDING);
+        PHOTO(FLAG_PHOTO),
+        SCREENSHOT(FLAG_SCREENSHOT),
+        VIDEO(FLAG_VIDEO),
+        RECORDING(FLAG_RECORDING);
 
-        final String label;
         final int flag;
 
-        Filter(String label, int flag) {
-            this.label = label;
+        Filter(int flag) {
             this.flag = flag;
         }
     }
@@ -182,6 +180,10 @@ public final class MainActivity extends Activity {
     private boolean internalMode = false;
     private boolean archiveMode = false;
     private boolean transferInProgress = false;
+    private boolean moveProgressActive = false;
+    private int moveProgressCompleted = 0;
+    private int moveProgressTotal = 0;
+    private long lastMoveProgressDispatch = 0L;
     private float pinchStartDistance;
     private boolean multiTouchActive;
     private boolean pinchHandled;
@@ -263,7 +265,7 @@ public final class MainActivity extends Activity {
 
         for (int i = 0; i < Filter.values().length; i++) {
             final Filter filter = Filter.values()[i];
-            TextView cell = createCell(filter.label);
+            TextView cell = createCell(i == 0 ? "图" : "0");
             filterCells[i] = cell;
             cell.setOnClickListener(v -> {
                 if (transferInProgress) return;
@@ -484,6 +486,12 @@ public final class MainActivity extends Activity {
 
     private void updateFilterCells() {
         Filter[] filters = Filter.values();
+        filterCells[0].setText("图");
+        filterCells[1].setText(moveProgressActive
+                ? moveProgressCompleted + "/" + moveProgressTotal
+                : String.valueOf(moveProgressCompleted));
+        filterCells[2].setText(String.valueOf(selectedUris.size()));
+        filterCells[3].setText(String.valueOf(visibleMedia.size()));
         for (int i = 0; i < filters.length; i++) {
             applyCellActiveIndicator(filterCells[i], activeFilters.contains(filters[i]));
         }
@@ -768,6 +776,34 @@ public final class MainActivity extends Activity {
         refreshVisibleSelectionTiles();
     }
 
+    private void startMoveProgress(int total) {
+        moveProgressActive = true;
+        moveProgressCompleted = 0;
+        moveProgressTotal = Math.max(1, total);
+        lastMoveProgressDispatch = 0L;
+        updateFilterCells();
+    }
+
+    private void updateMoveProgress(int completed) {
+        final int current = Math.max(0, Math.min(completed, moveProgressTotal));
+        long now = android.os.SystemClock.uptimeMillis();
+        if (current < moveProgressTotal && current > 1
+                && now - lastMoveProgressDispatch < 120L) return;
+        lastMoveProgressDispatch = now;
+        runOnUiThread(() -> {
+            if (!moveProgressActive || filterCells[1] == null) return;
+            moveProgressCompleted = current;
+            filterCells[1].setText(current + "/" + moveProgressTotal);
+        });
+    }
+
+    private void finishMoveProgress() {
+        moveProgressActive = false;
+        moveProgressCompleted = 0;
+        moveProgressTotal = 0;
+        lastMoveProgressDispatch = 0L;
+    }
+
     private void deleteSelectedMedia() {
         if (internalMode) {
             deleteSelectedInternalMedia();
@@ -865,18 +901,21 @@ public final class MainActivity extends Activity {
         }
 
         transferInProgress = true;
+        startMoveProgress(chosen.size());
 
         Toast.makeText(this, "正在撤销转移，恢复到系统媒体库…", Toast.LENGTH_SHORT).show();
         mediaExecutor.execute(() -> {
-
             int failed = 0;
+            int processed = 0;
             for (MediaItem item : chosen) {
                 if (!restoreInternalItem(item)) failed++;
+                updateMoveProgress(++processed);
             }
 
             final int failedCount = failed;
             runOnUiThread(() -> {
                 transferInProgress = false;
+                finishMoveProgress();
                 internalMode = false;
                 archiveMode = false;
                 selectionMode = false;
@@ -1111,17 +1150,21 @@ public final class MainActivity extends Activity {
         File destination = new File(getFilesDir(),
                 movingIntoArchive ? "internal_archive" : "private_media");
         transferInProgress = true;
+        startMoveProgress(chosen.size());
         mediaExecutor.execute(() -> {
             boolean moved = false;
             boolean failed = false;
+            int processed = 0;
             for (MediaItem item : chosen) {
                 if (moveLocalMediaFile(item.internalFile, destination)) moved = true;
                 else failed = true;
+                updateMoveProgress(++processed);
             }
             final boolean anyMoved = moved;
             final boolean anyFailed = failed;
             runOnUiThread(() -> {
                 transferInProgress = false;
+                finishMoveProgress();
                 selectionMode = false;
                 selectedUris.clear();
                 updateSelectionUi();
@@ -1141,6 +1184,7 @@ public final class MainActivity extends Activity {
         if (chosen.isEmpty()) return;
 
         transferInProgress = true;
+        startMoveProgress(chosen.size());
 
         mediaExecutor.execute(() -> {
             ArrayList<Uri> copiedSources = new ArrayList<>();
@@ -1150,7 +1194,9 @@ public final class MainActivity extends Activity {
                     toArchive ? "internal_archive" : "private_media");
             if (!directory.exists() && !directory.mkdirs()) {
                 failed = chosen.size();
+                updateMoveProgress(chosen.size());
             } else {
+                int processed = 0;
                 for (MediaItem item : chosen) {
                     File copy = copyMediaToDirectory(item, directory);
                     if (copy == null) failed++;
@@ -1158,6 +1204,7 @@ public final class MainActivity extends Activity {
                         importedFiles.add(copy);
                         copiedSources.add(item.uri);
                     }
+                    updateMoveProgress(++processed);
                 }
             }
             final int failureCount = failed;
@@ -1170,6 +1217,7 @@ public final class MainActivity extends Activity {
                                           ArrayList<File> importedFiles, int failedCount,
                                           boolean toArchive) {
         transferInProgress = false;
+        finishMoveProgress();
 
         if (copiedSources.isEmpty()) {
             Toast.makeText(this, "转移失败，原媒体未删除", Toast.LENGTH_LONG).show();
@@ -1423,6 +1471,7 @@ public final class MainActivity extends Activity {
             comparator = (a, b) -> Long.compare(b.dateAdded, a.dateAdded);
         }
         Collections.sort(visibleMedia, comparator);
+        updateFilterCells();
         if (mediaAdapter != null) mediaAdapter.notifyDataSetChanged();
     }
 
