@@ -447,7 +447,8 @@ public final class MainActivity extends Activity {
 
     private void startInternalThumbnailPrefetch(List<File> importedFiles) {
         if (importedFiles == null || importedFiles.isEmpty()) return;
-        internalThumbnailPrefetchScanComplete = false;        final int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / 5);
+        internalThumbnailPrefetchScanComplete = false;
+        final int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / 5);
         final int height = Math.max(1, Math.round(width * 16f / 9f));
         mediaExecutor.execute(() -> {
             try {
@@ -898,7 +899,8 @@ public final class MainActivity extends Activity {
         }
         if (chosen.isEmpty()) {
             Toast.makeText(this, "请先选择内部媒体", Toast.LENGTH_SHORT).show();
-            return;        }
+            return;
+        }
 
         transferInProgress = true;
         startMoveProgress(chosen.size());
@@ -1347,7 +1349,8 @@ public final class MainActivity extends Activity {
             if (readVideos) queryVideos(loaded);
 
             runOnUiThread(() -> {
-                if (internalMode || archiveMode) return;                allMedia.clear();
+                if (internalMode || archiveMode) return;
+                allMedia.clear();
                 allMedia.addAll(loaded);
                 applyFiltersAndSort();
             });
