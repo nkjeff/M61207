@@ -447,8 +447,7 @@ public final class MainActivity extends Activity {
 
     private void startInternalThumbnailPrefetch(List<File> importedFiles) {
         if (importedFiles == null || importedFiles.isEmpty()) return;
-        internalThumbnailPrefetchScanComplete = false;
-        final int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / 5);
+        internalThumbnailPrefetchScanComplete = false;        final int width = Math.max(1, getResources().getDisplayMetrics().widthPixels / 5);
         final int height = Math.max(1, Math.round(width * 16f / 9f));
         mediaExecutor.execute(() -> {
             try {
@@ -488,9 +487,9 @@ public final class MainActivity extends Activity {
         Filter[] filters = Filter.values();
         filterCells[0].setText("图");
         filterCells[1].setText(moveProgressActive
-                ? moveProgressCompleted + "/" + moveProgressTotal
-                : String.valueOf(moveProgressCompleted));
-        filterCells[2].setText(String.valueOf(selectedUris.size()));
+                ? String.valueOf(Math.max(0, moveProgressTotal - moveProgressCompleted))
+                : String.valueOf(selectedUris.size()));
+        filterCells[2].setText("视");
         filterCells[3].setText(String.valueOf(visibleMedia.size()));
         for (int i = 0; i < filters.length; i++) {
             applyCellActiveIndicator(filterCells[i], activeFilters.contains(filters[i]));
@@ -793,7 +792,8 @@ public final class MainActivity extends Activity {
         runOnUiThread(() -> {
             if (!moveProgressActive || filterCells[1] == null) return;
             moveProgressCompleted = current;
-            filterCells[1].setText(current + "/" + moveProgressTotal);
+            filterCells[1].setText(String.valueOf(
+                    Math.max(0, moveProgressTotal - current)));
         });
     }
 
@@ -802,6 +802,7 @@ public final class MainActivity extends Activity {
         moveProgressCompleted = 0;
         moveProgressTotal = 0;
         lastMoveProgressDispatch = 0L;
+        updateFilterCells();
     }
 
     private void deleteSelectedMedia() {
@@ -897,8 +898,7 @@ public final class MainActivity extends Activity {
         }
         if (chosen.isEmpty()) {
             Toast.makeText(this, "请先选择内部媒体", Toast.LENGTH_SHORT).show();
-            return;
-        }
+            return;        }
 
         transferInProgress = true;
         startMoveProgress(chosen.size());
@@ -1347,8 +1347,7 @@ public final class MainActivity extends Activity {
             if (readVideos) queryVideos(loaded);
 
             runOnUiThread(() -> {
-                if (internalMode || archiveMode) return;
-                allMedia.clear();
+                if (internalMode || archiveMode) return;                allMedia.clear();
                 allMedia.addAll(loaded);
                 applyFiltersAndSort();
             });
