@@ -182,7 +182,6 @@ public final class MainActivity extends Activity {
     private boolean internalMode = false;
     private boolean archiveMode = false;
     private boolean transferInProgress = false;
-    private boolean moveProgressActive = false;
     private float pinchStartDistance;
     private boolean pinchGestureActive;
     private boolean pinchHandled;
@@ -490,11 +489,7 @@ public final class MainActivity extends Activity {
     private void updateFilterCells() {
         Filter[] filters = Filter.values();
         for (int i = 0; i < filters.length; i++) {
-            boolean currentMode = i == 0 && !internalMode
-                    || i == 1 && internalMode && !archiveMode
-                    || i == 2 && archiveMode;
-            applyCellActiveIndicator(filterCells[i],
-                    activeFilters.contains(filters[i]) || currentMode);
+            applyCellActiveIndicator(filterCells[i], activeFilters.contains(filters[i]));
         }
     }
 
@@ -743,14 +738,6 @@ public final class MainActivity extends Activity {
         refreshVisibleSelectionTiles();
     }
 
-    private void startMoveProgress() {
-        moveProgressActive = true;
-    }
-
-    private void finishMoveProgress() {
-        moveProgressActive = false;
-    }
-
     private void deleteSelectedMedia() {
         if (internalMode) {
             deleteSelectedInternalMedia();
@@ -848,7 +835,7 @@ public final class MainActivity extends Activity {
         }
 
         transferInProgress = true;
-        startMoveProgress();
+
         Toast.makeText(this, "正在撤销转移，恢复到系统媒体库…", Toast.LENGTH_SHORT).show();
         mediaExecutor.execute(() -> {
 
@@ -865,7 +852,7 @@ public final class MainActivity extends Activity {
                 selectionMode = false;
                 selectedUris.clear();
                 activeFilters.clear();
-                finishMoveProgress();
+
                 updateSelectionUi();
                 loadMedia();
                 Toast.makeText(this, failedCount == 0
@@ -1094,7 +1081,7 @@ public final class MainActivity extends Activity {
         File destination = new File(getFilesDir(),
                 movingIntoArchive ? "internal_archive" : "private_media");
         transferInProgress = true;
-        startMoveProgress();
+
         mediaExecutor.execute(() -> {
             for (MediaItem item : chosen) {
                 moveLocalMediaFile(item.internalFile, destination);
@@ -1106,7 +1093,7 @@ public final class MainActivity extends Activity {
                 selectionMode = false;
                 selectedUris.clear();
                 activeFilters.clear();
-                finishMoveProgress();
+
                 updateSelectionUi();
                 refreshCurrentMedia();
             });
@@ -1122,7 +1109,7 @@ public final class MainActivity extends Activity {
         if (chosen.isEmpty()) return;
 
         transferInProgress = true;
-        startMoveProgress();
+
         mediaExecutor.execute(() -> {
             ArrayList<Uri> copiedSources = new ArrayList<>();
             ArrayList<File> importedFiles = new ArrayList<>();
@@ -1177,7 +1164,7 @@ public final class MainActivity extends Activity {
                                           ArrayList<File> importedFiles, int failedCount,
                                           boolean toArchive) {
         transferInProgress = false;
-        finishMoveProgress();
+
         if (copiedSources.isEmpty()) {
             Toast.makeText(this, "转移失败，原媒体未删除", Toast.LENGTH_LONG).show();
             updateSelectionUi();
@@ -1228,9 +1215,9 @@ public final class MainActivity extends Activity {
             }
         } else if (requestCode == REQUEST_TRANSFER_DELETE) {
             if (resultCode == RESULT_OK) {
-                Toast.makeText(this, "媒体已转移到 APP 内部空间", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "外部原件已移除", Toast.LENGTH_LONG).show();
             } else {
-                Toast.makeText(this, "内部副本已保存，原媒体保留", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "内部副本已保存，外部原件保留", Toast.LENGTH_LONG).show();
             }
             refreshCurrentMedia();
         }
