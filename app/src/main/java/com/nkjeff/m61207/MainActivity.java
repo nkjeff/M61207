@@ -183,7 +183,7 @@ public final class MainActivity extends Activity {
     private boolean archiveMode = false;
     private boolean transferInProgress = false;
     private float pinchStartDistance;
-    private boolean pinchGestureActive;
+    private boolean multiTouchActive;
     private boolean pinchHandled;
     private float pullStartY = Float.NaN;
     private float lastPullRawY = Float.NaN;
@@ -648,17 +648,36 @@ public final class MainActivity extends Activity {
             lastPullRawY = event.getRawY();
         }
 
-        if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() >= 2
-                && !swipeSelectionActive) {
-            pinchGestureActive = true;
-            pinchHandled = false;
-            pinchStartDistance = pointerDistance(event);
-            pullGestureAllowed = false;
-            pullStartedAtTop = false;
-            pullStartY = Float.NaN;
+        if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() >= 2) {
+            if (!multiTouchActive) {
+                multiTouchActive = true;
+                pinchHandled = false;
+                pinchStartDistance = pointerDistance(event);
+                pullGestureAllowed = false;
+                pullStartedAtTop = false;
+                pullStartY = Float.NaN;
+
+                if (swipeSelectionActive) {
+                    swipeSelectionActive = false;
+                    swipeDragStarted = false;
+                    mediaGrid.removeCallbacks(edgeAutoScrollRunnable);
+                    swipeVisitedUris.clear();
+                    lastSwipeX = Float.NaN;
+                    lastSwipeY = Float.NaN;
+                    if (selectedUris.isEmpty()) selectionMode = false;
+                    updateSelectionUi();
+                }
+            }
+
+            // Cancel the first finger's pending long-press before the grid can fire it.
+            MotionEvent cancel = MotionEvent.obtain(event);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            super.dispatchTouchEvent(cancel);
+            cancel.recycle();
+            return true;
         }
 
-        if (pinchGestureActive) {
+        if (multiTouchActive) {
             if (action == MotionEvent.ACTION_MOVE && event.getPointerCount() >= 2
                     && !pinchHandled && pinchStartDistance > 0f) {
                 float distance = pointerDistance(event);
@@ -671,7 +690,7 @@ public final class MainActivity extends Activity {
                 }
             }
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                pinchGestureActive = false;
+                multiTouchActive = false;
                 pinchHandled = false;
                 pinchStartDistance = 0f;
                 touchDownRawX = Float.NaN;
@@ -1459,6 +1478,7 @@ public final class MainActivity extends Activity {
 
     private final class MediaTile extends FrameLayout {
         final ImageView thumbnail;
+        final TextView fileSize;
         final GradientDrawable selectionOutline;
         String boundKey;
         Bitmap displayedThumbnail;
@@ -1466,6 +1486,7 @@ public final class MainActivity extends Activity {
         MediaTile() {
             super(MainActivity.this);
             setBackgroundColor(BLACK);
+            setClipToPadding(true);
             selectionOutline = new GradientDrawable();
             selectionOutline.setColor(Color.TRANSPARENT);
             selectionOutline.setStroke(Math.max(1, dp(1)), WHITE);
@@ -1477,6 +1498,27 @@ public final class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
 
+            fileSize = new TextView(MainActivity.this);
+            fileSize.setTextColor(Color.WHITE);
+            fileSize.setTextSize(11);
+            fileSize.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
+            fileSize.setGravity(Gravity.CENTER);
+            fileSize.setIncludeFontPadding(false);
+            fileSize.setSingleLine(false);
+            fileSize.setMaxLines(2);
+            fileSize.setLineSpacing(0f, 0.9f);
+            fileSize.setBackgroundColor(Color.TRANSPARENT);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                fileSize.setAutoSizeTextTypeUniformWithConfiguration(6, 11, 1,
+                        android.util.TypedValue.COMPLEX_UNIT_SP);
+            }
+            FrameLayout.LayoutParams labelParams = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+            labelParams.leftMargin = dp(1);
+            labelParams.rightMargin = dp(1);
+            addView(fileSize, labelParams);
+
             setLayoutParams(new AbsListView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
@@ -1486,15 +1528,38 @@ public final class MainActivity extends Activity {
             int width = MeasureSpec.getSize(widthMeasureSpec);
             int height = Math.round(width * 16f / 9f);
             setMeasuredDimension(width, height);
-            thumbnail.measure(
-                    MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
+            int childWidth = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY);
+            int childHeight = MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY);
+            thumbnail.measure(childWidth, childHeight);
+            fileSize.measure(
+                    MeasureSpec.makeMeasureSpec(Math.max(0, width - dp(2)), MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(height, MeasureSpec.AT_MOST));
         }
 
         @Override
         protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
-            thumbnail.layout(0, 0, right - left, bottom - top);
+            int width = right - left;
+            int height = bottom - top;
+            thumbnail.layout(0, 0, width, height);
+            int labelWidth = fileSize.getMeasuredWidth();
+            int labelHeight = fileSize.getMeasuredHeight();
+            int labelLeft = (width - labelWidth) / 2;
+            int labelTop = (height - labelHeight) / 2;
+            fileSize.layout(labelLeft, labelTop, labelLeft + labelWidth, labelTop + labelHeight);
         }
+    }
+
+    private String formatVideoFileSize(long bytes) {
+        if (bytes < 0) return "--";
+        if (bytes < 1024L) return bytes + "\nB";
+        final String[] units = {"KB", "MB", "GB", "TB"};
+        double value = bytes;
+        int unit = -1;
+        do {
+            value /= 1024.0;
+            unit++;
+        } while (value >= 1024.0 && unit < units.length - 1);
+        return String.format(Locale.ROOT, "%.1f\n%s", value, units[unit]);
     }
 
     private final class MediaAdapter extends BaseAdapter {
@@ -1528,10 +1593,15 @@ public final class MainActivity extends Activity {
             tile.setForeground(selectionMode && selectedUris.contains(item.uri)
                     ? tile.selectionOutline : null);
             if (!sameItem) {
-                // A recycled tile must not briefly show the previous media, but a tile
-                // rebound to the same URI keeps its already-rendered thumbnail.
                 tile.thumbnail.setImageDrawable(null);
                 tile.displayedThumbnail = null;
+            }
+
+            boolean isVideo = item.mimeType != null && item.mimeType.startsWith("video/");
+            tile.fileSize.setVisibility(isVideo ? View.VISIBLE : View.GONE);
+            if (isVideo) {
+                tile.fileSize.setTextSize(columnCount >= 10 ? 9f : 11f);
+                tile.fileSize.setText(formatVideoFileSize(item.size));
             }
 
             // Use the five-column thumbnail size as the single canonical size.
