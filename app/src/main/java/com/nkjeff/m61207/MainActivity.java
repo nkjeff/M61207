@@ -1081,10 +1081,12 @@ public final class MainActivity extends Activity {
         File destination = new File(getFilesDir(),
                 movingIntoArchive ? "internal_archive" : "private_media");
         transferInProgress = true;
-
         mediaExecutor.execute(() -> {
+            boolean moved = false;
+            boolean failed = false;
             for (MediaItem item : chosen) {
-                moveLocalMediaFile(item.internalFile, destination);
+                if (moveLocalMediaFile(item.internalFile, destination)) moved = true;
+                else failed = true;
             }
             runOnUiThread(() -> {
                 transferInProgress = false;
@@ -1093,9 +1095,10 @@ public final class MainActivity extends Activity {
                 selectionMode = false;
                 selectedUris.clear();
                 activeFilters.clear();
-
                 updateSelectionUi();
                 refreshCurrentMedia();
+                Toast.makeText(this, !moved ? "移动失败，媒体仍保留"
+                        : failed ? "部分媒体移动失败" : "移动完成", Toast.LENGTH_SHORT).show();
             });
         });
     }
@@ -1120,37 +1123,11 @@ public final class MainActivity extends Activity {
                 failed = chosen.size();
             } else {
                 for (MediaItem item : chosen) {
-                    String safeName = item.displayName == null ? "media" : item.displayName;
-                    safeName = safeName.replace('/', '_').replace('\\', '_').trim();
-                    if (safeName.isEmpty()) safeName = "media";
-                    File destination = new File(directory, System.currentTimeMillis() + "_"
-                            + UUID.randomUUID().toString().substring(0, 8) + "_" + safeName);
-                    boolean complete = false;
-                    try (InputStream input = getContentResolver().openInputStream(item.uri);
-                         FileOutputStream output = new FileOutputStream(destination)) {
-                        if (input == null) throw new IOException("Media input unavailable");
-                        byte[] buffer = new byte[64 * 1024];
-                        int read;
-                        long copied = 0L;
-                        while ((read = input.read(buffer)) != -1) {
-                            output.write(buffer, 0, read);
-                            copied += read;
-                        }
-                        output.flush();
-                        output.getFD().sync();
-                        if (copied <= 0 || (item.size > 0 && copied != item.size)) {
-                            throw new IOException("Incomplete media copy");
-                        }
-                        complete = true;
-                    } catch (Exception ignored) {
-                    }
-                    if (complete) {
-                        writeInternalMetadata(destination, item);
-                        importedFiles.add(destination);
+                    File copy = copyMediaToDirectory(item, directory);
+                    if (copy == null) failed++;
+                    else {
+                        importedFiles.add(copy);
                         copiedSources.add(item.uri);
-                    } else {
-                        if (destination.exists()) destination.delete();
-                        failed++;
                     }
                 }
             }
