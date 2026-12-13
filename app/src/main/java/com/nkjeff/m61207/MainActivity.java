@@ -186,6 +186,8 @@ public final class MainActivity extends Activity {
     private boolean pinchGestureActive;
     private boolean pinchHandled;
     private float pullStartY = Float.NaN;
+    private float lastPullRawY = Float.NaN;
+    private boolean pullGestureAllowed;
     private boolean pullStartedAtTop;
 
     @Override
@@ -638,11 +640,12 @@ public final class MainActivity extends Activity {
         if (action == MotionEvent.ACTION_DOWN) {
             touchDownRawX = event.getRawX();
             touchDownRawY = event.getRawY();
-            pullStartedAtTop = !selectionMode && !transferInProgress
-                    && isGridAtTop()
+            pullGestureAllowed = !selectionMode && !transferInProgress
                     && isPointInsideView(mediaGrid, event.getRawX(), event.getRawY())
                     && !isPointInsideView(controlsOverlay, event.getRawX(), event.getRawY());
+            pullStartedAtTop = pullGestureAllowed && isGridAtTop();
             pullStartY = pullStartedAtTop ? event.getRawY() : Float.NaN;
+            lastPullRawY = event.getRawY();
         }
 
         if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() >= 2
@@ -650,6 +653,7 @@ public final class MainActivity extends Activity {
             pinchGestureActive = true;
             pinchHandled = false;
             pinchStartDistance = pointerDistance(event);
+            pullGestureAllowed = false;
             pullStartedAtTop = false;
             pullStartY = Float.NaN;
         }
@@ -672,6 +676,8 @@ public final class MainActivity extends Activity {
                 pinchStartDistance = 0f;
                 touchDownRawX = Float.NaN;
                 touchDownRawY = Float.NaN;
+                lastPullRawY = Float.NaN;
+                pullGestureAllowed = false;
             }
             return true;
         }
@@ -693,6 +699,15 @@ public final class MainActivity extends Activity {
             return true;
         }
 
+        if (action == MotionEvent.ACTION_MOVE && pullGestureAllowed
+                && !pullStartedAtTop && !selectionMode && !transferInProgress
+                && !Float.isNaN(lastPullRawY) && event.getRawY() > lastPullRawY
+                && isGridAtTop()) {
+            pullStartedAtTop = true;
+            pullStartY = event.getRawY();
+        }
+        if (action == MotionEvent.ACTION_MOVE) lastPullRawY = event.getRawY();
+
         boolean refresh = action == MotionEvent.ACTION_UP && pullStartedAtTop
                 && !Float.isNaN(pullStartY)
                 && event.getRawY() - pullStartY >= dp(96)
@@ -700,6 +715,8 @@ public final class MainActivity extends Activity {
 
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             pullStartY = Float.NaN;
+            lastPullRawY = Float.NaN;
+            pullGestureAllowed = false;
             pullStartedAtTop = false;
             touchDownRawX = Float.NaN;
             touchDownRawY = Float.NaN;
