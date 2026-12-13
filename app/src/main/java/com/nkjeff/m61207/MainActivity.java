@@ -1088,6 +1088,8 @@ public final class MainActivity extends Activity {
                 if (moveLocalMediaFile(item.internalFile, destination)) moved = true;
                 else failed = true;
             }
+            final boolean anyMoved = moved;
+            final boolean anyFailed = failed;
             runOnUiThread(() -> {
                 transferInProgress = false;
                 internalMode = true;
@@ -1097,8 +1099,8 @@ public final class MainActivity extends Activity {
                 activeFilters.clear();
                 updateSelectionUi();
                 refreshCurrentMedia();
-                Toast.makeText(this, !moved ? "移动失败，媒体仍保留"
-                        : failed ? "部分媒体移动失败" : "移动完成", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, !anyMoved ? "移动失败，媒体仍保留"
+                        : anyFailed ? "部分媒体移动失败" : "移动完成", Toast.LENGTH_SHORT).show();
             });
         });
     }
